@@ -10,38 +10,36 @@ The output is a [rowan](https://github.com/rust-analyzer/rowan) concrete syntax 
 
 ## Conformance
 
-The `conformance` crate runs W3C conformance tests from the [rdf-tests](https://github.com/w3c/rdf-tests) repository. Run them with:
+The `conformance` crate runs the W3C conformance tests from two git submodules: [rdf-tests](https://github.com/w3c/rdf-tests) (Turtle, TriG, N-Triples, SPARQL) and [N3](https://github.com/w3c/N3) (N3). Fetch them with `git submodule update --init`, then run:
 
 ```
 cargo test -p conformance --test turtle_conformance
 cargo test -p conformance --test trig_conformance
+cargo test -p conformance --test ntriples_conformance
+cargo test -p conformance --test n3_conformance
 cargo test -p conformance --test sparql_conformance
 ```
 
+The N3 suite covers its Turtle tests (with the N3 verdict where N3 differs from Turtle), its parser tests and its extended parser tests. The reasoner tests are left out. Tests the N3 suite marks `rdft:Rejected` are generated with `#[ignore]` (run them with `-- --ignored`). N3 eval tests whose expected result holds formulas are checked for syntax only, since the converter does not represent formulas.
+
 ### Results
 
-| Suite | Passing | Total | % |
-|---|---|---|---|
-| Turtle (RDF 1.1) | 280 | 296 | 95% |
-| TriG (RDF 1.1) | 318 | 334 | 95% |
-| SPARQL 1.0 / 1.1 | 319 | 372 | 86% |
+| Suite | Passing | Total | Ignored | % |
+|---|---|---|---|---|
+| Turtle (RDF 1.1) | 296 | 296 | | 100% |
+| TriG (RDF 1.1) | 334 | 334 | | 100% |
+| N-Triples (RDF 1.1) | 70 | 70 | | 100% |
+| N3 | 1382 | 1382 | 123 | 100% |
+| SPARQL 1.0 / 1.1 | 319 | 372 | | 86% |
 
 ### Why some tests fail
 
-The failures fall into two categories.
+**SPARQL: semantic constraints the parser does not check.**
+The W3C suite labels these as "negative syntax tests", but they need validation beyond the grammar:
 
-**Post-lex semantic constraints not checked by the parser.**
-The W3C test suites label these as "negative syntax tests", but they require validation steps beyond parsing:
-
-- *Surrogate code points in string escapes* — `"\ud800"` is lexically valid (the `\uXXXX` regex matches any four hex digits) but U+D800–U+DFFF are Unicode surrogates and must be rejected. The parser does not validate the numeric range of `\u` escapes.
-- *Invalid characters in IRI escapes* — `< >` passes the lexer (the escape is well-formed) but expands to a space character which is forbidden inside an IRI. Similarly for `<<>` (less-than) and `<{>` (brace).
-- *Undeclared prefix used as subject* — `:s <p> <o> .` without a preceding `@prefix :` declaration is syntactically valid per the grammar; the check that every prefix has been declared is semantic.
-- *Blank node reuse across graph boundaries* (SPARQL) — reusing `_:x` in two separate graph patterns is forbidden by the SPARQL spec but accepted by the grammar.
-- *Blank nodes in DELETE templates* (SPARQL Update) — `DELETE { ?a :p [] }` is syntactically well-formed; the prohibition on anonymous blank nodes in DELETE is a semantic rule.
-- *Nested aggregates / ungrouped variables* (SPARQL) — `COUNT(COUNT(?x))` or projecting a variable not in the GROUP BY clause is a semantic error, not a grammar error.
-
-**Model limitation: only the last `@base` is stored.**
-The `Turtle` struct records a single base IRI (the last `@base` directive seen). The test `turtle-subm-27` (and the equivalent trig test) changes the base URI several times within one document and expects each set of triples to be resolved against the base that was active at the time. Fixing this requires tracking base URI changes per-statement in the model.
+- *Blank node reuse across graph boundaries*: reusing `_:x` in two separate graph patterns is forbidden by the SPARQL spec but accepted by the grammar.
+- *Blank nodes in DELETE templates* (SPARQL Update): `DELETE { ?a :p [] }` is syntactically well-formed; the prohibition on anonymous blank nodes in DELETE is a semantic rule.
+- *Nested aggregates / ungrouped variables*: `COUNT(COUNT(?x))` or projecting a variable not in the GROUP BY clause is a semantic error, not a grammar error.
 
 ## Known Limitations
 

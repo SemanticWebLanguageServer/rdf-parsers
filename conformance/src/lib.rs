@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use rdf_parsers::model::*;
 use rdf_parsers::{parse as rdf_parse, parse_fast, tokenize};
-use rdf_parsers::{ntriples, sparql, trig, turtle};
+use rdf_parsers::{n3, ntriples, sparql, trig, turtle};
 
 fn has_lex_error_turtle(src: &str) -> bool {
     tokenize::<turtle::parser::SyntaxKind>(src)
@@ -22,13 +22,28 @@ fn has_lex_error_sparql(src: &str) -> bool {
         .any(|t| t.kind == sparql::parser::SyntaxKind::Error)
 }
 
+fn has_lex_error_ntriples(src: &str) -> bool {
+    tokenize::<ntriples::parser::SyntaxKind>(src)
+        .iter()
+        .any(|t| t.kind == ntriples::parser::SyntaxKind::Error)
+}
+
+fn has_lex_error_n3(src: &str) -> bool {
+    tokenize::<n3::parser::SyntaxKind>(src)
+        .iter()
+        .any(|t| t.kind == n3::parser::SyntaxKind::Error)
+}
+
 // ── RDF via the library's resolver ──────────────────────────────────────────
 
 /// The quads of a converted document, or the resolver's errors (undefined
 /// prefixes, invalid escapes, invalid IRIs).
 fn resolved_quads(doc: &Turtle, base: &str) -> Result<Vec<NQuad>, Vec<rdf_parsers::resolve::Error>> {
-    use rdf_parsers::resolve::{Node, resolve};
-    let r = resolve(doc, Some(base));
+    quads(rdf_parsers::resolve::resolve(doc, Some(base)))
+}
+
+fn quads(r: rdf_parsers::resolve::Resolved) -> Result<Vec<NQuad>, Vec<rdf_parsers::resolve::Error>> {
+    use rdf_parsers::resolve::Node;
     if !r.errors.is_empty() {
         return Err(r.errors);
     }
@@ -62,6 +77,37 @@ fn turtle_is_valid(src: &str) -> bool {
 
 fn trig_is_valid(src: &str) -> bool {
     !has_lex_error_trig(src) && trig_doc(src).is_some_and(|d| resolved_quads(&d, "http://example/base/").is_ok())
+}
+
+fn ntriples_doc(src: &str) -> Option<Turtle> {
+    let (parse, _) = parse_fast(ntriples::parser::Rule::new(ntriples::parser::SyntaxKind::NtriplesDoc), src)?;
+    Some(ntriples::convert::convert(&parse.syntax::<ntriples::parser::Lang>()))
+}
+
+/// N-Triples has no base: every IRI must be absolute.
+fn ntriples_is_valid(src: &str) -> bool {
+    use rdf_parsers::resolve::resolve_ntriples;
+    !has_lex_error_ntriples(src) && ntriples_doc(src).is_some_and(|d| quads(resolve_ntriples(&d)).is_ok())
+}
+
+fn n3_doc(src: &str) -> Option<Turtle> {
+    let (parse, _) = parse_fast(n3::parser::Rule::new(n3::parser::SyntaxKind::N3Doc), src)?;
+    Some(n3::convert::convert(&parse.syntax::<n3::parser::Lang>()))
+}
+
+/// Valid N3: lexes, parses, and resolves without undefined prefixes,
+/// invalid escapes or invalid IRIs. The converter has no RDF terms for
+/// variables and formulas, which the resolver reports as invalid terms, so
+/// those reports do not count.
+fn n3_is_valid(src: &str) -> bool {
+    use rdf_parsers::resolve::{ErrorKind, resolve_n3};
+    !has_lex_error_n3(src)
+        && n3_doc(src).is_some_and(|d| {
+            resolve_n3(&d, Some("http://example/base/"))
+                .errors
+                .iter()
+                .all(|e| e.kind == ErrorKind::Invalid)
+        })
 }
 
 // ── public test runner entry points ─────────────────────────────────────────
@@ -150,6 +196,85 @@ pub fn run_trig_eval(action: &str, result: &str, base_iri: &str) {
     assert!(
         graphs_isomorphic(got.clone(), expected.clone()),
         "eval mismatch for {}\n  got {} quads: {:?}\n  expected {} quads: {:?}",
+        action,
+        got.len(),
+        got,
+        expected.len(),
+        expected
+    );
+}
+
+// ── N-Triples runners ────────────────────────────────────────────────────────
+
+pub fn run_ntriples_positive_syntax(path: &str) {
+    let src = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("cannot read {}", path));
+    assert!(ntriples_is_valid(&src), "expected valid N-Triples in {}", path);
+}
+
+pub fn run_ntriples_negative_syntax(path: &str) {
+    let src = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("cannot read {}", path));
+    assert!(!ntriples_is_valid(&src), "expected invalid N-Triples in {}", path);
+}
+
+// ── N3 runners ───────────────────────────────────────────────────────────────
+
+/// Runs `f` on a thread with a 64 MiB stack.  `too-nested.n3` nests 1080
+/// formulas, and rowan frees a syntax tree recursively: in a debug build,
+/// dropping that tree overflows a test thread's 2 MiB stack.
+fn on_big_stack(f: impl FnOnce() + Send) {
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn_scoped(s, f)
+            .expect("cannot spawn a test thread");
+        if let Err(panic) = thread.join() {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+pub fn run_n3_positive_syntax(path: &str) {
+    on_big_stack(|| {
+        let src = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("cannot read {}", path));
+        assert!(n3_is_valid(&src), "expected valid N3 in {}", path);
+    });
+}
+
+pub fn run_n3_negative_syntax(path: &str) {
+    on_big_stack(|| {
+        let src = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("cannot read {}", path));
+        assert!(!n3_is_valid(&src), "expected invalid N3 in {}", path);
+    });
+}
+
+/// The document's triples must match the expected N-Triples, so every term
+/// must resolve: a variable or formula here fails the test.  The expected
+/// results are generalized N-Triples (cwm writes literal subjects), so they
+/// are read line by line rather than with the N-Triples parser.
+pub fn run_n3_eval(action: &str, result: &str, base_iri: &str) {
+    on_big_stack(|| n3_eval(action, result, base_iri));
+}
+
+fn n3_eval(action: &str, result: &str, base_iri: &str) {
+    let src = std::fs::read_to_string(action)
+        .unwrap_or_else(|_| panic!("cannot read {}", action));
+    assert!(!has_lex_error_n3(&src), "lexer errors in {}", action);
+    let (parse, _) = rdf_parse(n3::parser::Rule::new(n3::parser::SyntaxKind::N3Doc), &src);
+    assert!(
+        parse.errors.len() == 0,
+        "parse errors in {}: {:?}",
+        action,
+        parse.errors
+    );
+    let doc = n3::convert::convert(&parse.syntax::<n3::parser::Lang>());
+
+    let got = quads(rdf_parsers::resolve::resolve_n3(&doc, Some(base_iri)))
+        .unwrap_or_else(|e| panic!("resolve errors in {}: {:?}", action, e));
+    let expected = parse_nq_ref(result);
+
+    assert!(
+        graphs_isomorphic(got.clone(), expected.clone()),
+        "eval mismatch for {}\n  got {} triples: {:?}\n  expected {} triples: {:?}",
         action,
         got.len(),
         got,

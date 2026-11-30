@@ -34,6 +34,43 @@ fn main() {
         .unwrap();
     println!("cargo:rerun-if-changed={}/manifest.ttl", trig_dir);
 
+    // ── N-Triples ─────────────────────────────────────────────────────────────
+    let nt_dir = format!("{}/rdf-tests/rdf/rdf11/rdf-n-triples", manifest_dir);
+    let nt_manifest =
+        fs::read_to_string(format!("{}/manifest.ttl", nt_dir)).expect("n-triples manifest");
+    let nt_tests = parse_rdf_manifest(
+        &nt_manifest,
+        "NTriples",
+        &nt_dir,
+        "https://w3c.github.io/rdf-tests/rdf/rdf11/rdf-n-triples/",
+    );
+    fs::write(Path::new(&out_dir).join("ntriples_tests.rs"), generate_tests(&nt_tests, "ntriples"))
+        .unwrap();
+    println!("cargo:rerun-if-changed={}/manifest.ttl", nt_dir);
+
+    // ── N3 (w3c/N3 repository, submodule conformance/N3) ──────────────────────
+    // The suite's Turtle tests (with N3 types where N3 differs from Turtle),
+    // the parser tests and the extended parser tests. The reasoner tests
+    // test reasoning, not parsing, and are left out.
+    let n3_base = format!("{}/N3/tests", manifest_dir);
+    let n3_manifests: &[(&str, &str, &str)] = &[
+        ("TurtleTests", "manifest.ttl", "turtle"),
+        ("N3Tests", "manifest-parser.ttl", "parser"),
+        ("N3Tests", "manifest-extended.ttl", "extended"),
+    ];
+    let mut all_n3: Vec<TestEntry> = Vec::new();
+    for (rel_dir, file, key) in n3_manifests {
+        let dir = format!("{}/{}", n3_base, rel_dir);
+        let manifest_path = format!("{}/{}", dir, file);
+        let content = fs::read_to_string(&manifest_path).unwrap_or_else(|_| {
+            panic!("cannot read {manifest_path}: run `git submodule update --init conformance/N3`")
+        });
+        let assumed_base = format!("https://w3c.github.io/N3/tests/{}/", rel_dir);
+        all_n3.append(&mut parse_n3_manifest(&content, &dir, &assumed_base, key));
+        println!("cargo:rerun-if-changed={}", manifest_path);
+    }
+    fs::write(Path::new(&out_dir).join("n3_tests.rs"), generate_tests(&all_n3, "n3")).unwrap();
+
     // ── SPARQL ────────────────────────────────────────────────────────────────
     let sparql_base = format!("{}/rdf-tests/sparql", manifest_dir);
     let sparql_dirs: &[(&str, &str)] = &[
@@ -90,6 +127,10 @@ struct TestEntry {
     action: String,
     result: Option<String>,
     base_iri: String,
+    /// Why the test is generated with `#[ignore]`, if it is.
+    ignore: Option<String>,
+    /// A line of documentation for the generated test.
+    note: Option<String>,
 }
 
 fn extract_angle_value(line: &str) -> Option<String> {
@@ -135,7 +176,15 @@ fn parse_rdf_manifest(
                 .unwrap_or("")
                 .to_string();
             let base_iri = format!("{}{}", assumed_base, file_name);
-            entries.push(TestEntry { name, test_type: ty, action, result, base_iri });
+            entries.push(TestEntry {
+                name,
+                test_type: ty,
+                action,
+                result,
+                base_iri,
+                ignore: None,
+                note: None,
+            });
         }
     };
 
@@ -283,9 +332,153 @@ fn parse_sparql_manifest(
             action,
             result: None,
             base_iri,
+            ignore: None,
+            note: None,
         });
     }
 
+    entries
+}
+
+// ── N3 manifest parser ────────────────────────────────────────────────────────
+//
+// The w3c/N3 manifests put the test's name and its type on one line
+// (`:name a test:TestN3PositiveSyntax ;`) or the name on a line of its own
+// with the type on the next, and end each test with a line ending in `.`.
+// The suite's copy of the Turtle tests gives each test a Turtle type and,
+// usually, an N3 type (`a rdft:TestTurtleNegativeSyntax,
+// test:TestN3PositiveSyntax`): the N3 type decides.
+
+fn parse_n3_manifest(
+    content: &str,
+    base_dir: &str,
+    assumed_base: &str,
+    dir_key: &str,
+) -> Vec<TestEntry> {
+    struct Cur {
+        name: String,
+        types: Vec<String>,
+        action: Option<String>,
+        result: Option<String>,
+        rejected: bool,
+    }
+
+    fn finish(cur: Cur, base_dir: &str, assumed_base: &str, dir_key: &str) -> Option<TestEntry> {
+        let action = cur.action?;
+        let has = |t: &str| cur.types.iter().any(|x| x == t);
+        let mut note = None;
+        let (test_type, result) = if has("TestN3PositiveSyntax") {
+            (TestType::PositiveSyntax, None)
+        } else if has("TestN3NegativeSyntax") {
+            (TestType::NegativeSyntax, None)
+        } else if has("TestN3Eval") {
+            match cur.result {
+                Some(r) if r.ends_with(".nt") => (TestType::Eval, Some(r)),
+                Some(r) => {
+                    note = Some(format!(
+                        "Eval test checked for syntax only: the expected result <{r}> \
+                         holds formulas, which the N3 converter does not represent."
+                    ));
+                    (TestType::PositiveSyntax, None)
+                }
+                None => (TestType::PositiveSyntax, None),
+            }
+        } else if has("TestTurtlePositiveSyntax") {
+            (TestType::PositiveSyntax, None)
+        } else if has("TestTurtleNegativeSyntax") || has("TestTurtleNegativeEval") {
+            (TestType::NegativeSyntax, None)
+        } else if has("TestTurtleEval") {
+            (TestType::Eval, cur.result)
+        } else {
+            return None;
+        };
+        let ignore = cur
+            .rejected
+            .then(|| "rejected (rdft:Rejected) by the N3 test suite".to_string());
+        Some(TestEntry {
+            name: format!("{}_{}", dir_key, cur.name),
+            test_type,
+            base_iri: format!("{}{}", assumed_base, action),
+            action: format!("{}/{}", base_dir, action),
+            result: result.map(|r| format!("{}/{}", base_dir, r)),
+            ignore,
+            note,
+        })
+    }
+
+    /// The local name of a subject token: `:name` or `<#name>`.
+    fn subject_name(token: &str) -> Option<String> {
+        if let Some(rest) = token.strip_prefix("<#") {
+            rest.strip_suffix('>').map(str::to_string)
+        } else if token.starts_with(':') && token.len() > 1 {
+            Some(token[1..].to_string())
+        } else {
+            None
+        }
+    }
+
+    let mut entries = Vec::new();
+    let mut cur: Option<Cur> = None;
+    let mut last_subject: Option<String> = None;
+
+    for line in content.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = t.split_whitespace().collect();
+        // The words naming the test's types, after `a` or `rdf:type`.
+        let type_at = words.iter().position(|w| *w == "a" || *w == "rdf:type");
+        let types: Vec<String> = type_at
+            .map(|i| {
+                words[i + 1..]
+                    .iter()
+                    .map(|w| w.trim_end_matches([',', ';', '.']))
+                    .filter_map(|w| w.split_once(":Test").map(|(_, ty)| format!("Test{ty}")))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !types.is_empty() {
+            let name = match type_at {
+                Some(0) => last_subject.take(),
+                _ => subject_name(words[0]),
+            };
+            if let Some(c) = cur.take() {
+                entries.extend(finish(c, base_dir, assumed_base, dir_key));
+            }
+            cur = name.map(|name| Cur {
+                name,
+                types,
+                action: None,
+                result: None,
+                rejected: false,
+            });
+        } else if words.len() == 1 {
+            last_subject = subject_name(words[0]);
+        }
+
+        if let Some(c) = cur.as_mut() {
+            if let Some(i) = words.iter().position(|w| *w == "mf:action") {
+                c.action = words.get(i + 1).and_then(|w| extract_angle_value(w));
+            }
+            if let Some(i) = words.iter().position(|w| *w == "mf:result") {
+                c.result = words.get(i + 1).and_then(|w| extract_angle_value(w));
+            }
+            if let Some(i) = words.iter().position(|w| *w == "rdft:approval") {
+                c.rejected = words
+                    .get(i + 1)
+                    .is_some_and(|w| w.trim_end_matches([';', '.']) == "rdft:Rejected");
+            }
+            if t.ends_with('.') {
+                let c = cur.take().unwrap();
+                entries.extend(finish(c, base_dir, assumed_base, dir_key));
+            }
+        }
+    }
+    if let Some(c) = cur {
+        entries.extend(finish(c, base_dir, assumed_base, dir_key));
+    }
     entries
 }
 
@@ -293,35 +486,50 @@ fn parse_sparql_manifest(
 
 fn generate_tests(entries: &[TestEntry], format: &str) -> String {
     let mut out = String::new();
+    let mut used = std::collections::HashSet::new();
     for e in entries {
         let suf = sanitize(&e.name).to_lowercase();
-        let fn_name = match e.test_type {
+        let base_name = match e.test_type {
             TestType::PositiveSyntax => format!("{}_positive_{}", format, suf),
             TestType::NegativeSyntax => format!("{}_negative_{}", format, suf),
             TestType::NegativeEval => format!("{}_negative_{}", format, suf),
             TestType::Eval => format!("{}_eval_{}", format, suf),
         };
+        // Names that differ only in case or punctuation (`D.n3`, `d-n3`).
+        let mut fn_name = base_name.clone();
+        let mut n = 1;
+        while !used.insert(fn_name.clone()) {
+            n += 1;
+            fn_name = format!("{}_{}", base_name, n);
+        }
 
         let body = match &e.test_type {
             TestType::PositiveSyntax => {
-                format!("    conformance::run_{}_positive_syntax(\"{}\");", format, e.action)
+                format!("    conformance::run_{}_positive_syntax({:?});", format, e.action)
             }
             TestType::NegativeSyntax | TestType::NegativeEval => {
-                format!("    conformance::run_{}_negative_syntax(\"{}\");", format, e.action)
+                format!("    conformance::run_{}_negative_syntax({:?});", format, e.action)
             }
             TestType::Eval => match &e.result {
                 Some(result) => format!(
-                    "    conformance::run_{}_eval(\"{}\", \"{}\", \"{}\");",
+                    "    conformance::run_{}_eval({:?}, {:?}, {:?});",
                     format, e.action, result, e.base_iri
                 ),
                 None => format!(
-                    "    conformance::run_{}_positive_syntax(\"{}\");",
+                    "    conformance::run_{}_positive_syntax({:?});",
                     format, e.action
                 ),
             },
         };
 
-        out.push_str(&format!("#[test]\nfn {}() {{\n{}\n}}\n\n", fn_name, body));
+        if let Some(note) = &e.note {
+            out.push_str(&format!("/// {}\n", note));
+        }
+        out.push_str("#[test]\n");
+        if let Some(reason) = &e.ignore {
+            out.push_str(&format!("#[ignore = {:?}]\n", reason));
+        }
+        out.push_str(&format!("fn {}() {{\n{}\n}}\n\n", fn_name, body));
     }
     out
 }
