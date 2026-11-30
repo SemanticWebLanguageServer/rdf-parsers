@@ -520,7 +520,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                         self.best_at_eof =
                             Some((e.cost, e.list.clone(), depth, e.marks.clone()));
                     }
-                    if depth == 1 {
+                    // Only the root rule is left.  In Fast mode it must also
+                    // have finished (state 0): a root that still expects a
+                    // token, like N3's `n3Statement "."`, is not a parse.
+                    if depth == 1 && (self.mode == ParseMode::FaultTolerant || at == 0) {
                         // In Fast mode, reject any parse that contains an error step.
                         if self.mode == ParseMode::Fast && e.has_error {
                             continue;
