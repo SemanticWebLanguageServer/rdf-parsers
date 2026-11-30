@@ -998,7 +998,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                 // Update bracket depth after consuming this token.  Inserted
                 // (missing) brackets count too: the parse continues as if
                 // they were there.
-                let new_depth = element.current_depth + token.bracket_delta();
+                let new_depth = element.current_depth.saturating_add(token.bracket_delta());
 
                 let (fallback, bias, h) = if self.mode == ParseMode::Fast {
                     // Fast mode: no role-conflict check, no fallback branch, h = 0.
@@ -1034,7 +1034,9 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                                     state: element.state,
                                     has_error: true,
                                     assumed_depth_delta: element.assumed_depth_delta,
-                                    current_depth: element.current_depth + token.bracket_delta(),
+                                    current_depth: element
+                                        .current_depth
+                                        .saturating_add(token.bracket_delta()),
                                     consecutive_errors: element
                                         .consecutive_errors
                                         .saturating_add(1),
@@ -1062,7 +1064,9 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                                     state: element.state,
                                     has_error: true,
                                     assumed_depth_delta: element.assumed_depth_delta,
-                                    current_depth: element.current_depth + token.bracket_delta(),
+                                    current_depth: element
+                                        .current_depth
+                                        .saturating_add(token.bracket_delta()),
                                     consecutive_errors: element
                                         .consecutive_errors
                                         .saturating_add(1),
@@ -1158,7 +1162,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             state: (element.state.0, idx),
             has_error: true,
             assumed_depth_delta: element.assumed_depth_delta,
-            current_depth: element.current_depth + token.bracket_delta(),
+            current_depth: element.current_depth.saturating_add(token.bracket_delta()),
             consecutive_errors: element.consecutive_errors.saturating_add(1),
             shifts_since_pop: element.shifts_since_pop,
             dist: 0, // h is a fresh suffix-sum
