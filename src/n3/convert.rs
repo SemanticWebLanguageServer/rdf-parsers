@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use rowan::SyntaxNode;
 
 use crate::Spanned;
@@ -24,70 +26,345 @@ fn terminal_text(node: &Node) -> String {
     node.text().to_string()
 }
 
+/// Converts an N3 document to the Turtle model.
+///
+/// Every statement is converted, also one inside a formula, and every
+/// directive applies, also one inside a formula.  A top-level statement whose
+/// subject is a formula, like a rule `{ … } => { … }`, is left out; the
+/// statements inside its formulas are not.  The model has no terms for
+/// formulas: a formula elsewhere in a statement is [`Term::Invalid`].
+///
+/// N3 syntax the model cannot write is spelled out as extra triples:
+///
+/// - a path `a!p` is a fresh blank node `_:x` with `a p _:x`, and `a^p` one
+///   with `_:x p a`;
+/// - an inverse verb, `s is p of o` or `s <- p o`, states `o p s`;
+/// - an IRI property list `[ id i p o ]` is `i`, with `i p o`.
 pub fn convert(root: &Node) -> Turtle {
-    let mut bases = Vec::new();
-    let mut prefixes = Vec::new();
-    let mut triples = Vec::new();
-
-    // Walk the entire tree to collect triples at all nesting levels (including
-    // inside formulas), and collect directives from top-level statements.
-    for child_node in root.children() {
-        let kind = child_node.kind();
-        match kind {
-            SyntaxKind::N3Statement => {
-                if let Some(dir) = child(&child_node, SyntaxKind::N3Directive) {
-                    if let Some(b) = child(&dir, SyntaxKind::Base) {
-                        bases.push(Spanned(convert_base(&b), text_range(&b)));
-                    } else if let Some(p) = child(&dir, SyntaxKind::PrefixId) {
-                        prefixes.push(Spanned(convert_prefix(&p), text_range(&p)));
-                    }
-                } else if let Some(t) = child(&child_node, SyntaxKind::Triples) {
-                    // Collect triples nested inside formulas first
-                    collect_nested_triples(&t, &mut triples);
-                    // Convert the top-level triple itself, but skip if subject
-                    // is invalid (e.g. N3 formula — inner triples already collected)
-                    let range = text_range(&child_node);
-                    let triple = convert_triples(&t);
-                    if !matches!(triple.subject.value(), Term::Invalid) {
-                        triples.push(Spanned(triple, range));
-                    }
-                }
+    let mut c = Converter::default();
+    // `descendants` walks the tree without recursion, so formulas nested
+    // deeper than the stack allows still convert.
+    for node in root.descendants() {
+        match node.kind() {
+            SyntaxKind::Base | SyntaxKind::SparqlBase => {
+                c.bases
+                    .push(Spanned(convert_base(&node), text_range(&node)));
             }
-            SyntaxKind::SparqlDirective => {
-                if let Some(b) = child(&child_node, SyntaxKind::SparqlBase) {
-                    bases.push(Spanned(convert_base(&b), text_range(&b)));
-                } else if let Some(p) = child(&child_node, SyntaxKind::SparqlPrefix) {
-                    prefixes.push(Spanned(convert_prefix(&p), text_range(&p)));
-                }
+            SyntaxKind::PrefixId | SyntaxKind::SparqlPrefix => {
+                c.prefixes
+                    .push(Spanned(convert_prefix(&node), text_range(&node)));
+            }
+            SyntaxKind::Triples => {
+                // triples < n3Statement < ROOT
+                let top = node
+                    .parent()
+                    .and_then(|s| s.parent())
+                    .is_some_and(|r| r.parent().is_none());
+                c.triples(&node, top);
             }
             _ => {}
         }
     }
-
-    Turtle::with_bases(bases, prefixes, triples)
+    Turtle::with_bases(c.bases, c.prefixes, c.out)
 }
 
-/// Recursively find all Formula descendants and collect Triples within them.
-fn collect_nested_triples(node: &Node, triples: &mut Vec<Spanned<Triple>>) {
-    for c in node.children() {
-        let kind = c.kind();
-        if kind == SyntaxKind::Formula || kind == SyntaxKind::FormulaContent {
-            collect_all_triples(&c, triples);
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+#[derive(Default)]
+struct Converter {
+    bases: Vec<Spanned<Base>>,
+    prefixes: Vec<Spanned<TurtlePrefix>>,
+    out: Vec<Spanned<Triple>>,
+    /// Blank nodes made up for paths and inverse verbs so far.
+    fresh: usize,
+}
+
+/// A verb whose triples run from its objects to the subject (`is p of o`,
+/// `<- p o`).
+struct Inverse {
+    predicate: Spanned<Term>,
+    objects: Vec<Spanned<Term>>,
+    span: Range<usize>,
+}
+
+impl Converter {
+    /// A blank node no label in the document names: a label cannot hold `#`.
+    fn fresh(&mut self, at: usize) -> Term {
+        self.fresh += 1;
+        Term::BlankNode(BlankNode::Named(format!("#{}", self.fresh), at))
+    }
+
+    fn push(&mut self, subject: Spanned<Term>, po: Vec<Spanned<PO>>, span: Range<usize>) {
+        self.out.push(Spanned(
+            Triple {
+                subject,
+                po,
+                graph: None,
+            },
+            span,
+        ));
+    }
+
+    /// `triples ::= subject predicateObjectList?`.  With `skip_invalid`, a
+    /// statement whose subject is not a term (a formula) is left out.
+    fn triples(&mut self, node: &Node, skip_invalid: bool) {
+        let span = text_range(node);
+        // The statement goes before the triples its terms add.
+        let at = self.out.len();
+        let mut subject = match child(node, SyntaxKind::Subject) {
+            Some(s) => Spanned(self.expression(&s), text_range(&s)),
+            None => Spanned(Term::Invalid, span.clone()),
+        };
+        if skip_invalid && matches!(subject.value(), Term::Invalid) {
+            return;
+        }
+        let (po, inverse) = match child(node, SyntaxKind::PredicateObjectList) {
+            Some(n) => self.predicate_objects(&n),
+            None => Default::default(),
+        };
+        if inverse.is_empty() || !po.is_empty() {
+            if !inverse.is_empty() {
+                self.name(&mut subject);
+            }
+            let triple = Triple {
+                subject: subject.clone(),
+                po,
+                graph: None,
+            };
+            self.out.insert(at, Spanned(triple, span));
         } else {
-            collect_nested_triples(&c, triples);
+            self.name(&mut subject);
+        }
+        self.inverse(&subject, inverse);
+    }
+
+    /// The pairs of a `predicateObjectList`, with the inverse verbs apart.
+    fn predicate_objects(&mut self, node: &Node) -> (Vec<Spanned<PO>>, Vec<Inverse>) {
+        let mut po = Vec::new();
+        let mut inverse = Vec::new();
+        let verbs = children(node, SyntaxKind::Verb);
+        for (verb, objects) in verbs.zip(children(node, SyntaxKind::ObjectList)) {
+            let span = text_range(&verb).start..text_range(&objects).end;
+            let (predicate, inverted) = self.verb(&verb);
+            let predicate = Spanned(predicate, text_range(&verb));
+            let objects = self.objects(&objects);
+            if inverted {
+                inverse.push(Inverse {
+                    predicate,
+                    objects,
+                    span,
+                });
+            } else {
+                let object = objects;
+                let annotations = Vec::new();
+                po.push(Spanned(
+                    PO {
+                        annotations,
+                        predicate,
+                        object,
+                    },
+                    span,
+                ));
+            }
+        }
+        (po, inverse)
+    }
+
+    /// The triples of inverse verbs: each object is the subject of one, with
+    /// `subject` as its object.
+    fn inverse(&mut self, subject: &Spanned<Term>, inverse: Vec<Inverse>) {
+        for inv in inverse {
+            for object in inv.objects {
+                let po = PO {
+                    annotations: Vec::new(),
+                    predicate: inv.predicate.clone(),
+                    object: vec![subject.clone()],
+                };
+                self.push(
+                    object,
+                    vec![Spanned(po, inv.span.clone())],
+                    inv.span.clone(),
+                );
+            }
         }
     }
-}
 
-/// Recursively collect ALL Triples nodes from a subtree.
-fn collect_all_triples(node: &Node, triples: &mut Vec<Spanned<Triple>>) {
-    for c in node.children() {
-        if c.kind() == SyntaxKind::Triples {
-            let range = text_range(&c);
-            triples.push(Spanned(convert_triples(&c), range));
+    /// Makes `term` one node that can be repeated: a blank node property list
+    /// or a collection becomes a fresh blank node, with its triples stated
+    /// apart.  Converted, every copy of `[ :p :o ]` would be a new node.
+    fn name(&mut self, term: &mut Spanned<Term>) {
+        match term.value() {
+            Term::BlankNode(BlankNode::Unnamed(..)) => {}
+            Term::Collection(items) if !items.is_empty() => {}
+            _ => return,
         }
-        // Always recurse to find deeper triples (e.g., formulas within formulas)
-        collect_all_triples(&c, triples);
+        let span = term.span().clone();
+        let node = Spanned(self.fresh(span.start), span.clone());
+        match std::mem::replace(term, node.clone()).into_value() {
+            Term::BlankNode(BlankNode::Unnamed(po, ..)) => {
+                if !po.is_empty() {
+                    self.push(node, po, span);
+                }
+            }
+            Term::Collection(mut items) => {
+                // ( a b … ) is a node with rdf:first a and rdf:rest ( b … )
+                let first = items.remove(0);
+                let iri = |local: &str| {
+                    let iri = NamedNode::Full(format!("{RDF}{local}"), span.start);
+                    Spanned(Term::NamedNode(iri), span.clone())
+                };
+                let pair = |predicate, object| {
+                    let po = PO {
+                        annotations: Vec::new(),
+                        predicate,
+                        object: vec![object],
+                    };
+                    Spanned(po, span.clone())
+                };
+                let rest = Spanned(Term::Collection(items), span.clone());
+                let po = vec![pair(iri("first"), first), pair(iri("rest"), rest)];
+                self.push(node, po, span.clone());
+            }
+            _ => unreachable!("only property lists and collections are named"),
+        }
+    }
+
+    /// A verb's predicate, and whether its triples are inverse.
+    fn verb(&mut self, node: &Node) -> (Term, bool) {
+        // verb ::= predicate | "a" | ("has" expression) | ("is" expression "of")
+        //        | "=" | "<=" | "=>"
+        let at: usize = node.text_range().start().into();
+        let iri = |iri: &str| Term::NamedNode(NamedNode::Full(iri.to_string(), at));
+        if let Some(pred) = child(node, SyntaxKind::Predicate) {
+            // predicate ::= expression | ("<-" expression)
+            let inverse = child(&pred, SyntaxKind::ArrowLeft).is_some();
+            (self.expression(&pred), inverse)
+        } else if let Some(a) = child(node, SyntaxKind::Alit) {
+            (
+                Term::NamedNode(NamedNode::A(a.text_range().start().into())),
+                false,
+            )
+        } else if child(node, SyntaxKind::HasLit).is_some() {
+            (self.expression(node), false)
+        } else if child(node, SyntaxKind::IsLit).is_some() {
+            (self.expression(node), true)
+        } else if child(node, SyntaxKind::Eq).is_some() {
+            (iri("http://www.w3.org/2002/07/owl#sameAs"), false)
+        } else if child(node, SyntaxKind::ImplyLeft).is_some() {
+            (iri("http://www.w3.org/2000/10/swap/log#impliedBy"), false)
+        } else if child(node, SyntaxKind::ImplyRight).is_some() {
+            (iri("http://www.w3.org/2000/10/swap/log#implies"), false)
+        } else {
+            (Term::Invalid, false)
+        }
+    }
+
+    /// The `object` children of an `objectList` or a collection.
+    fn objects(&mut self, node: &Node) -> Vec<Spanned<Term>> {
+        children(node, SyntaxKind::Object)
+            .map(|o| Spanned(self.expression(&o), text_range(&o)))
+            .collect()
+    }
+
+    /// The term of `node`'s `expression` child (`expression ::= path`).
+    fn expression(&mut self, node: &Node) -> Term {
+        match child(node, SyntaxKind::Expression).and_then(|e| child(&e, SyntaxKind::Path)) {
+            Some(path) => self.path(&path),
+            None => Term::Invalid,
+        }
+    }
+
+    /// `path ::= pathItem (("!" path) | ("^" path))?`.  The grammar nests to
+    /// the right, but a path reads from the left: `a!b^c` is `(a!b)^c`.
+    fn path(&mut self, node: &Node) -> Term {
+        let start = text_range(node).start;
+        let mut term = self.path_item(node);
+        let mut cur = node.clone();
+        while let Some(next) = child(&cur, SyntaxKind::Path) {
+            let forward = child(&cur, SyntaxKind::Bang).is_some();
+            let predicate = self.path_item(&next);
+            let span = start..predicate.span().end;
+            let node = Spanned(self.fresh(predicate.span().start), span.clone());
+            let (subject, object) = if forward {
+                (term, node.clone())
+            } else {
+                (node.clone(), term)
+            };
+            let po = PO {
+                annotations: Vec::new(),
+                predicate,
+                object: vec![object],
+            };
+            self.push(subject, vec![Spanned(po, span.clone())], span);
+            term = node;
+            cur = next;
+        }
+        term.into_value()
+    }
+
+    fn path_item(&mut self, path: &Node) -> Spanned<Term> {
+        match child(path, SyntaxKind::PathItem) {
+            Some(item) => Spanned(self.item(&item), text_range(&item)),
+            None => Spanned(Term::Invalid, text_range(path)),
+        }
+    }
+
+    fn item(&mut self, node: &Node) -> Term {
+        if let Some(iri) = child(node, SyntaxKind::Iri) {
+            Term::NamedNode(convert_iri(&iri))
+        } else if let Some(bn) = child(node, SyntaxKind::BlankNode) {
+            Term::BlankNode(convert_blank_node(&bn))
+        } else if let Some(qv) = child(node, SyntaxKind::QuickVar) {
+            convert_quick_var(&qv)
+        } else if let Some(coll) = child(node, SyntaxKind::Collection) {
+            Term::Collection(self.objects(&coll))
+        } else if let Some(bpl) = child(node, SyntaxKind::BlankNodePropertyList) {
+            self.blank_node_property_list(&bpl)
+        } else if let Some(ipl) = child(node, SyntaxKind::IriPropertyList) {
+            self.iri_property_list(&ipl)
+        } else if let Some(lit) = child(node, SyntaxKind::Literal) {
+            Term::Literal(convert_literal(&lit))
+        } else {
+            // a formula (its statements are converted on their own), or an
+            // error
+            Term::Invalid
+        }
+    }
+
+    /// `[ predicateObjectList ]`.  An inverse verb in it needs the blank node
+    /// named; otherwise it stays a property list.
+    fn blank_node_property_list(&mut self, node: &Node) -> Term {
+        let span = text_range(node);
+        let (po, inverse) = match child(node, SyntaxKind::PredicateObjectList) {
+            Some(n) => self.predicate_objects(&n),
+            None => Default::default(),
+        };
+        if inverse.is_empty() {
+            return Term::BlankNode(BlankNode::Unnamed(po, span.start, span.end));
+        }
+        let subject = Spanned(self.fresh(span.start), span.clone());
+        if !po.is_empty() {
+            self.push(subject.clone(), po, span);
+        }
+        self.inverse(&subject, inverse);
+        subject.into_value()
+    }
+
+    /// `[ id iri predicateObjectList ]`: the IRI, with the list's triples.
+    fn iri_property_list(&mut self, node: &Node) -> Term {
+        let Some(iri) = child(node, SyntaxKind::Iri) else {
+            return Term::Invalid;
+        };
+        let subject = Spanned(Term::NamedNode(convert_iri(&iri)), text_range(&iri));
+        let (po, inverse) = match child(node, SyntaxKind::PredicateObjectList) {
+            Some(n) => self.predicate_objects(&n),
+            None => Default::default(),
+        };
+        if !po.is_empty() {
+            self.push(subject.clone(), po, text_range(node));
+        }
+        self.inverse(&subject, inverse);
+        subject.into_value()
     }
 }
 
@@ -136,168 +413,6 @@ fn convert_prefix(node: &Node) -> TurtlePrefix {
         span: range,
         prefix: prefix_text,
         value,
-    }
-}
-
-// ── triples conversion ───────────────────────────────────────────────────────
-
-fn convert_triples(node: &Node) -> Triple {
-    // triples ::= subject predicateObjectList?
-    let subject = if let Some(subj) = child(node, SyntaxKind::Subject) {
-        let range = text_range(&subj);
-        Spanned(convert_subject(&subj), range)
-    } else {
-        Spanned(Term::Invalid, text_range(node))
-    };
-
-    let po = child(node, SyntaxKind::PredicateObjectList)
-        .map(|n| convert_predicate_object_list(&n))
-        .unwrap_or_default();
-
-    Triple {
-        subject,
-        po,
-        graph: None,
-    }
-}
-
-fn convert_predicate_object_list(node: &Node) -> Vec<Spanned<PO>> {
-    let verbs: Vec<_> = children(node, SyntaxKind::Verb).collect();
-    let object_lists: Vec<_> = children(node, SyntaxKind::ObjectList).collect();
-
-    verbs
-        .into_iter()
-        .zip(object_lists.into_iter())
-        .map(|(v, ol)| {
-            let range = text_range(&v).start..text_range(&ol).end;
-            let pred_range = text_range(&v);
-            let predicate = convert_verb(&v);
-            let objects = convert_object_list(&ol);
-            Spanned(
-                PO {
-                    annotations: Vec::new(),
-                    predicate: Spanned(predicate, pred_range),
-                    object: objects,
-                },
-                range,
-            )
-        })
-        .collect()
-}
-
-fn convert_verb(node: &Node) -> Term {
-    // verb ::= predicate | "a" | ("has" expression) | ("is" expression "of") | "=" | "<=" | "=>"
-    if let Some(pred) = child(node, SyntaxKind::Predicate) {
-        convert_predicate(&pred)
-    } else if let Some(alit) = child(node, SyntaxKind::Alit) {
-        Term::NamedNode(NamedNode::A(alit.text_range().start().into()))
-    } else if child(node, SyntaxKind::HasLit).is_some() {
-        // "has" expression — use the expression as the predicate term
-        if let Some(expr) = child(node, SyntaxKind::Expression) {
-            convert_expression(&expr)
-        } else {
-            Term::Invalid
-        }
-    } else if child(node, SyntaxKind::IsLit).is_some() {
-        // "is" expression "of" — use the expression as the predicate term
-        if let Some(expr) = child(node, SyntaxKind::Expression) {
-            convert_expression(&expr)
-        } else {
-            Term::Invalid
-        }
-    } else if child(node, SyntaxKind::Eq).is_some() {
-        Term::NamedNode(NamedNode::Full(
-            "http://www.w3.org/2002/07/owl#sameAs".to_string(),
-            node.text_range().start().into(),
-        ))
-    } else if child(node, SyntaxKind::ImplyLeft).is_some() {
-        Term::NamedNode(NamedNode::Full(
-            "http://www.w3.org/2000/10/swap/log#impliedBy".to_string(),
-            node.text_range().start().into(),
-        ))
-    } else if child(node, SyntaxKind::ImplyRight).is_some() {
-        Term::NamedNode(NamedNode::Full(
-            "http://www.w3.org/2000/10/swap/log#implies".to_string(),
-            node.text_range().start().into(),
-        ))
-    } else {
-        Term::Invalid
-    }
-}
-
-fn convert_predicate(node: &Node) -> Term {
-    // predicate ::= expression | ("<-" expression)
-    // In both cases, extract the expression as the term.
-    if let Some(expr) = child(node, SyntaxKind::Expression) {
-        convert_expression(&expr)
-    } else {
-        Term::Invalid
-    }
-}
-
-fn convert_object_list(node: &Node) -> Vec<Spanned<Term>> {
-    children(node, SyntaxKind::Object)
-        .map(|o| {
-            let range = text_range(&o);
-            Spanned(convert_object(&o), range)
-        })
-        .collect()
-}
-
-fn convert_subject(node: &Node) -> Term {
-    // subject ::= expression
-    if let Some(expr) = child(node, SyntaxKind::Expression) {
-        convert_expression(&expr)
-    } else {
-        Term::Invalid
-    }
-}
-
-fn convert_object(node: &Node) -> Term {
-    // object ::= expression
-    if let Some(expr) = child(node, SyntaxKind::Expression) {
-        convert_expression(&expr)
-    } else {
-        Term::Invalid
-    }
-}
-
-// ── expression / path / pathItem chain ───────────────────────────────────────
-
-fn convert_expression(node: &Node) -> Term {
-    child(node, SyntaxKind::Path)
-        .map(|p| convert_path(&p))
-        .unwrap_or(Term::Invalid)
-}
-
-fn convert_path(node: &Node) -> Term {
-    // path ::= pathItem (("!" path) | ("^" path))?
-    // Extract just the PathItem term.
-    child(node, SyntaxKind::PathItem)
-        .map(|pi| convert_path_item(&pi))
-        .unwrap_or(Term::Invalid)
-}
-
-fn convert_path_item(node: &Node) -> Term {
-    if let Some(iri) = child(node, SyntaxKind::Iri) {
-        Term::NamedNode(convert_iri(&iri))
-    } else if let Some(bn) = child(node, SyntaxKind::BlankNode) {
-        Term::BlankNode(convert_blank_node(&bn))
-    } else if let Some(qv) = child(node, SyntaxKind::QuickVar) {
-        convert_quick_var(&qv)
-    } else if let Some(coll) = child(node, SyntaxKind::Collection) {
-        Term::Collection(convert_collection(&coll))
-    } else if let Some(bpl) = child(node, SyntaxKind::BlankNodePropertyList) {
-        convert_blank_node_property_list(&bpl)
-    } else if let Some(ipl) = child(node, SyntaxKind::IriPropertyList) {
-        convert_iri_property_list(&ipl)
-    } else if let Some(lit) = child(node, SyntaxKind::Literal) {
-        Term::Literal(convert_literal(&lit))
-    } else if child(node, SyntaxKind::Formula).is_some() {
-        // Formulas as terms are N3-specific; triples inside are collected separately
-        Term::Invalid
-    } else {
-        Term::Invalid
     }
 }
 
@@ -358,25 +473,6 @@ fn convert_blank_node(node: &Node) -> BlankNode {
     }
 }
 
-fn convert_blank_node_property_list(node: &Node) -> Term {
-    let offset: usize = node.text_range().start().into();
-    let end: usize = node.text_range().end().into();
-    let po = child(node, SyntaxKind::PredicateObjectList)
-        .map(|n| convert_predicate_object_list(&n))
-        .unwrap_or_default();
-    Term::BlankNode(BlankNode::Unnamed(po, offset, end))
-}
-
-fn convert_iri_property_list(node: &Node) -> Term {
-    // iriPropertyList ::= IPLSTART iri predicateObjectList "]"
-    // Use the Iri child for the term representation.
-    if let Some(iri) = child(node, SyntaxKind::Iri) {
-        Term::NamedNode(convert_iri(&iri))
-    } else {
-        Term::Invalid
-    }
-}
-
 fn convert_quick_var(node: &Node) -> Term {
     // quickVar ::= QUICK_VAR_NAME
     if let Some(qv) = child(node, SyntaxKind::QuickVarName) {
@@ -387,15 +483,6 @@ fn convert_quick_var(node: &Node) -> Term {
     } else {
         Term::Invalid
     }
-}
-
-fn convert_collection(node: &Node) -> Vec<Spanned<Term>> {
-    children(node, SyntaxKind::Object)
-        .map(|o| {
-            let range = text_range(&o);
-            Spanned(convert_object(&o), range)
-        })
-        .collect()
 }
 
 fn convert_literal(node: &Node) -> Literal {
@@ -808,13 +895,14 @@ mod tests {
 
     #[test]
     fn test_trailing_dot_is_optional() {
-        // In N3, the trailing dot is optional — a statement without it should
-        // parse without errors and still produce the triple.
+        // The error-tolerant parse accepts a last statement without its dot
+        // and still produces the triple.  N3 requires the dot, and the
+        // strict parse rejects it (`test_parse_fast_needs_the_final_stop`).
         let p = parse_raw("@prefix ex: <http://example.org/> .\nex:alice ex:age 30");
         assert_eq!(
             p.errors.len(),
             0,
-            "N3 trailing dot is optional; should produce no errors"
+            "the error-tolerant parse accepts a missing final dot"
         );
         let doc = parse("@prefix ex: <http://example.org/> .\nex:alice ex:age 30");
         assert_eq!(doc.triples.len(), 1);
@@ -904,12 +992,153 @@ mod tests {
     fn test_is_of_verb() {
         let doc = parse("@prefix ex: <http://example.org/> .\nex:bob is ex:friend of ex:alice .");
         assert_eq!(doc.triples.len(), 1);
+        // `ex:bob is ex:friend of ex:alice` states `ex:alice ex:friend ex:bob`
         let t = doc.triples[0].value();
-        // The predicate from "is ex:friend of" should be ex:friend
+        assert!(nn_eq(term_nn(t.subject.value()), &prefixed("ex", "alice")));
         assert!(nn_eq(
             term_nn(t.po[0].predicate.value()),
             &prefixed("ex", "friend")
         ));
+        assert!(nn_eq(
+            term_nn(t.po[0].object[0].value()),
+            &prefixed("ex", "bob")
+        ));
+    }
+
+    // ── N3 syntax spelled out as triples ─────────────────────────────────────
+
+    /// The sorted N-Triples of `src`, resolved against `http://doc/`.
+    fn rdf(src: &str) -> Vec<String> {
+        let r = crate::resolve::resolve_n3(&parse(src), Some("http://doc/"));
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let mut lines: Vec<String> = r
+            .quads
+            .iter()
+            .map(|q| q.to_string().trim_end().to_string())
+            .collect();
+        lines.sort();
+        lines
+    }
+
+    #[test]
+    fn test_paths() {
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . :a!:p :q :b ."),
+            [
+                "<http://ex/a> <http://ex/p> _:l1 .",
+                "_:l1 <http://ex/q> <http://ex/b> .",
+            ]
+        );
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . :a^:p :q :b ."),
+            [
+                "_:l1 <http://ex/p> <http://ex/a> .",
+                "_:l1 <http://ex/q> <http://ex/b> .",
+            ]
+        );
+        // a path reads from the left: `:a!:p^:r` is `(:a!:p)^:r`
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . :s :q :a!:p^:r ."),
+            [
+                "<http://ex/a> <http://ex/p> _:l2 .",
+                "<http://ex/s> <http://ex/q> _:l1 .",
+                "_:l1 <http://ex/r> _:l2 .",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_inverse_verbs() {
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . :b is :p of :a ; :q :c ."),
+            [
+                "<http://ex/a> <http://ex/p> <http://ex/b> .",
+                "<http://ex/b> <http://ex/q> <http://ex/c> .",
+            ]
+        );
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . :b <- :p :a ."),
+            ["<http://ex/a> <http://ex/p> <http://ex/b> ."]
+        );
+        // a property list or collection used more than once stays one node
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . [ :q :c ] is :p of :a, :d ."),
+            [
+                "<http://ex/a> <http://ex/p> _:l1 .",
+                "<http://ex/d> <http://ex/p> _:l1 .",
+                "_:l1 <http://ex/q> <http://ex/c> .",
+            ]
+        );
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . ( :x ) is :p of :a ."),
+            [
+                "<http://ex/a> <http://ex/p> _:l1 .",
+                "_:l1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#first> <http://ex/x> .",
+                "_:l1 <http://www.w3.org/1999/02/22-rdf-syntax-ns#rest> <http://www.w3.org/1999/02/22-rdf-syntax-ns#nil> .",
+            ]
+        );
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . :a :q [ is :p of :b ] ."),
+            [
+                "<http://ex/a> <http://ex/q> _:l1 .",
+                "<http://ex/b> <http://ex/p> _:l1 .",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_iri_property_list() {
+        assert_eq!(
+            rdf("@prefix : <http://ex/> . [ id :a :p :b ] :q :c ."),
+            [
+                "<http://ex/a> <http://ex/p> <http://ex/b> .",
+                "<http://ex/a> <http://ex/q> <http://ex/c> .",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_empty_prefix_defaults_to_the_document() {
+        assert_eq!(
+            rdf(":a :b :c . @prefix : <http://ex/> . :a :b :c ."),
+            [
+                "<http://doc/#a> <http://doc/#b> <http://doc/#c> .",
+                "<http://ex/a> <http://ex/b> <http://ex/c> .",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_prefix_declared_in_a_formula() {
+        let src = "{ @prefix x: <http://x/> . x:a x:b x:c } => { x:a x:b x:d } .";
+        let doc = parse(src);
+        assert_eq!(doc.prefixes.len(), 1);
+        assert_eq!(doc.prefixes[0].value().prefix.value(), "x");
+        let r = crate::resolve::resolve_n3(&doc, Some("http://doc/"));
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn test_keywords_and_numbers() {
+        let valid =
+            |src: &str| crate::parse_fast(lang::Rule::new(lang::SyntaxKind::N3Doc), src).is_some();
+        assert!(valid(":a :b -1, +2.5, -.5e3 ."));
+        // `@prefix`, `@base` and `a` are case-sensitive, `PREFIX` and `BASE` not
+        assert!(valid("PreFIX : <http://ex/> base <http://ex/> :a a :C ."));
+        assert!(!valid("@BASE <http://ex/> ."));
+        assert!(!valid(":a A :C ."));
+        assert!(valid(r#"<http://ex/\u0053> :p "a > b" ."#));
+    }
+
+    #[test]
+    fn test_parse_fast_needs_the_final_stop() {
+        let valid =
+            |src: &str| crate::parse_fast(lang::Rule::new(lang::SyntaxKind::N3Doc), src).is_some();
+        assert!(valid("<s> <p> <o> ."));
+        assert!(!valid("<s> <p> <o>"));
+        assert!(!valid("{ <s> <p> <o> }"));
+        // inside a formula the last statement needs none
+        assert!(valid("{ <s> <p> <o> } ."));
     }
 
     #[test]
