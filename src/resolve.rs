@@ -113,15 +113,43 @@ pub struct Resolved {
 
 /// Resolves a converted Turtle, TriG, N-Triples or N3 document.  `base` is
 /// the document's own location, used until the first `@base` (and for
-/// relative IRIs when there is none).
+/// relative IRIs when there is none).  Without a base, a relative IRI is
+/// kept as written.
+///
+/// [`resolve_ntriples`] and [`resolve_n3`] add the rules of those languages.
 pub fn resolve(doc: &Turtle, base: Option<&str>) -> Resolved {
+    run(doc, base, false, None)
+}
+
+/// Resolves a converted N-Triples document.  N-Triples has no base and
+/// allows only absolute IRIs, so a relative IRI is an
+/// [`ErrorKind::InvalidIri`].
+pub fn resolve_ntriples(doc: &Turtle) -> Resolved {
+    run(doc, None, true, None)
+}
+
+/// Resolves a converted N3 document.  As [`resolve`], but N3 binds the empty
+/// prefix `:` to `<#>`, the document's own namespace, until the document
+/// declares it.
+pub fn resolve_n3(doc: &Turtle, base: Option<&str>) -> Resolved {
+    let default = resolve_iri("#", base.unwrap_or_default());
+    run(doc, base, false, Some(default))
+}
+
+/// `absolute`: every IRI must be absolute.  `empty_prefix`: the namespace
+/// of `:` until the document declares it.
+fn run(doc: &Turtle, base: Option<&str>, absolute: bool, empty_prefix: Option<String>) -> Resolved {
     let mut r = Resolver {
         base: base.unwrap_or_default().to_string(),
         prefixes: HashMap::new(),
         labels: HashMap::new(),
         fresh: 0,
+        absolute,
         out: Resolved::default(),
     };
+    if let Some(ns) = empty_prefix {
+        r.prefixes.insert(String::new(), ns);
+    }
     enum Ev<'a> {
         Base(&'a Base),
         Prefix(&'a TurtlePrefix),
@@ -177,6 +205,8 @@ struct Resolver {
     /// Blank node label in the document -> label in the output.
     labels: HashMap<String, String>,
     fresh: usize,
+    /// Relative IRIs are errors (N-Triples).
+    absolute: bool,
     out: Resolved,
 }
 
@@ -312,6 +342,9 @@ impl Resolver {
                     Ok(iri) => iri,
                     Err(kind) => return self.error(kind, span),
                 };
+                if self.absolute && !has_scheme(&iri) {
+                    return self.error(ErrorKind::InvalidIri(iri), span);
+                }
                 Some(resolve_iri(&iri, &self.base))
             }
             NamedNode::Prefixed {
@@ -616,6 +649,16 @@ fn remove_dots(mut p: &str) -> String {
     out.concat()
 }
 
+/// Whether `iri` starts with a scheme, which makes it absolute (RFC 3986:
+/// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`).
+fn has_scheme(iri: &str) -> bool {
+    iri.split_once(':').is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
 /// Resolves an IRI reference against a base IRI (RFC 3986, section 5.2).  With
 /// an empty base the reference is returned as it is.
 pub fn resolve_iri(reference: &str, base: &str) -> String {
@@ -710,6 +753,37 @@ mod tests {
         assert_eq!(r.quads.len(), 1);
         assert_eq!(r.errors[0].kind, ErrorKind::UndefinedPrefix(String::new()));
         assert_eq!(&src[r.errors[0].span.clone()], ":a");
+    }
+
+    #[test]
+    fn ntriples_needs_absolute_iris() {
+        use crate::ntriples;
+        let nt = |src: &str| {
+            let (p, _) = parse(ntriples::Rule::new(ntriples::SyntaxKind::NtriplesDoc), src);
+            resolve_ntriples(&ntriples::convert::convert(&p.syntax::<ntriples::Lang>()))
+        };
+        assert!(
+            nt("<http://ex/s> <urn:x:p> \"o\"^^<tag:a,2000:t> .")
+                .errors
+                .is_empty()
+        );
+        for src in [
+            "<s> <http://ex/p> <http://ex/o> .",
+            "<http://ex/s> <http://ex/p> \"o\"^^<t> .",
+        ] {
+            let r = nt(src);
+            assert!(
+                matches!(
+                    r.errors[..],
+                    [Error {
+                        kind: ErrorKind::InvalidIri(_),
+                        ..
+                    }]
+                ),
+                "{src}: {:?}",
+                r.errors
+            );
+        }
     }
 
     #[test]
