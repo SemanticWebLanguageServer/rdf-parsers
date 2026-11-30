@@ -7,12 +7,12 @@ pub type SyntaxNode = rowan::SyntaxNode<Lang>;
 # [logos (subpattern UCHAR = r#"(\\u(?&HEX)(?&HEX)(?&HEX)(?&HEX)|\\U(?&HEX)(?&HEX)(?&HEX)(?&HEX)(?&HEX)(?&HEX)(?&HEX)(?&HEX))"#)]
 # [logos (subpattern STRING_LITERAL_LONG_QUOTE = r#""""((("|""))?([^"\\]|(?&ECHAR)|(?&UCHAR)))*""""#)]
 # [logos (subpattern STRING_LITERAL_LONG_SINGLE_QUOTE = r#"'''((('|''))?([^'\\]|(?&ECHAR)|(?&UCHAR)))*'''"#)]
-# [logos (subpattern STRING_LITERAL_QUOTE = r#""(([^>"\x{5C}\x{0A}\x{0D}]|(?&ECHAR)|(?&UCHAR)))*""#)]
+# [logos (subpattern STRING_LITERAL_QUOTE = r#""(([^"\x{5C}\x{0A}\x{0D}]|(?&ECHAR)|(?&UCHAR)))*""#)]
 # [logos (subpattern STRING_LITERAL_SINGLE_QUOTE = r#"'(([^\x{27}\x{5C}\x{0A}\x{0D}]|(?&ECHAR)|(?&UCHAR)))*'"#)]
 # [logos (subpattern STRING = r#"((?&STRING_LITERAL_LONG_SINGLE_QUOTE)|(?&STRING_LITERAL_LONG_QUOTE)|(?&STRING_LITERAL_QUOTE)|(?&STRING_LITERAL_SINGLE_QUOTE))"#)]
 # [logos (subpattern WS = r#"(\u0020|\u0009|\u000D|\u000A)"#)]
 # [logos (subpattern IPLSTART = r#"\[((?&WS))*id"#)]
-# [logos (subpattern IRIREF = r#"<([^\x{00}-\x{20}<>"{}|^`\\])*>"#)]
+# [logos (subpattern IRIREF = r#"<(([^\x{00}-\x{20}<>"{}|^`\\]|(?&UCHAR)))*>"#)]
 # [logos (subpattern PN_CHARS_BASE = r#"([A-Z]|[a-z]|[\x{00C0}-\x{00D6}]|[\x{00D8}-\x{00F6}]|[\x{00F8}-\x{02FF}]|[\x{0370}-\x{037D}]|[\x{037F}-\x{1FFF}]|[\x{200C}-\x{200D}]|[\x{2070}-\x{218F}]|[\x{2C00}-\x{2FEF}]|[\x{3001}-\x{D7FF}]|[\x{F900}-\x{FDCF}]|[\x{FDF0}-\x{FFFD}]|[\x{10000}-\x{EFFFF}])"#)]
 # [logos (subpattern PN_CHARS_U = r#"((?&PN_CHARS_BASE)|_)"#)]
 # [logos (subpattern PN_CHARS = r#"((?&PN_CHARS_U)|-|[0-9]|\u00B7|[\x{0300}-\x{036F}]|[\x{203F}-\x{2040}])"#)]
@@ -25,10 +25,10 @@ pub type SyntaxNode = rowan::SyntaxNode<Lang>;
 # [logos (subpattern PNAME_LN = r#"(?&PNAME_NS)(?&PN_LOCAL)"#)]
 # [logos (subpattern BLANK_NODE_LABEL = r#"_:((?&PN_CHARS_U)|[0-9])((((?&PN_CHARS)|\.))*(?&PN_CHARS))?"#)]
 # [logos (subpattern LANGTAG = r#"@([a-zA-Z])+(-([a-zA-Z0-9])+)*"#)]
-# [logos (subpattern INTEGER = r#"([0-9])+"#)]
-# [logos (subpattern DECIMAL = r#"([0-9])*\.([0-9])+"#)]
+# [logos (subpattern INTEGER = r#"([+-])?([0-9])+"#)]
+# [logos (subpattern DECIMAL = r#"([+-])?([0-9])*\.([0-9])+"#)]
 # [logos (subpattern EXPONENT = r#"[eE]([+-])?([0-9])+"#)]
-# [logos (subpattern DOUBLE = r#"(([0-9])+\.([0-9])*(?&EXPONENT)|\.([0-9])+(?&EXPONENT)|([0-9])+(?&EXPONENT))"#)]
+# [logos (subpattern DOUBLE = r#"([+-])?(([0-9])+\.([0-9])*(?&EXPONENT)|\.([0-9])+(?&EXPONENT)|([0-9])+(?&EXPONENT))"#)]
 # [logos (subpattern ANON = r#"\[((?&WS))*\]"#)]
 # [logos (subpattern QUICK_VAR_NAME = r#"\?(?&PN_LOCAL)"#)]
 #[repr(u16)]
@@ -90,13 +90,13 @@ pub enum SyntaxKind {
     Eq,
     #[token("=>", ignore(case))]
     ImplyRight,
-    #[token("@base", ignore(case))]
+    #[token("@base")]
     BaseToken,
-    #[token("@prefix", ignore(case))]
+    #[token("@prefix")]
     PrefixToken,
-    #[token("BASE")]
+    #[token("BASE", ignore(case))]
     BaseLit,
-    #[token("PREFIX")]
+    #[token("PREFIX", ignore(case))]
     PrefixLit,
     #[token("[", ignore(case))]
     SqOpen,
@@ -106,13 +106,13 @@ pub enum SyntaxKind {
     Hat,
     #[token("^^", ignore(case))]
     Datatype,
-    #[token("a", ignore(case))]
+    #[token("a")]
     Alit,
-    #[token("has", ignore(case))]
+    #[token("has")]
     HasLit,
-    #[token("is", ignore(case))]
+    #[token("is")]
     IsLit,
-    #[token("of", ignore(case))]
+    #[token("of")]
     OfLit,
     #[token("{", ignore(case))]
     ClOpen,
