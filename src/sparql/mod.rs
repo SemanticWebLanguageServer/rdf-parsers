@@ -334,6 +334,48 @@ LIMIT 10
     }
 
     #[test]
+    fn format_sparql12_terms() {
+        let input = "VERSION '1.2' PREFIX : <http://ex/> SELECT * { <<?s :p <<(:a :b TRUE)>>~_:x>>:says ?who ; :and [ :p <<:s a :o>> ] . ?s :p :o~:r{|:q \"x\"@en--rtl|} . << :a :b :c >> . BIND(<<(?s ?p ?o)>> AS ?t) }";
+        let out = format_sparql(input, 80);
+        assert_eq!(
+            out,
+            r#"VERSION '1.2'
+PREFIX : <http://ex/>
+
+SELECT *
+{
+  << ?s :p <<( :a :b TRUE )>> ~ _:x >> :says ?who; :and [ :p << :s a :o >> ].
+  ?s :p :o ~ :r {| :q "x"@en--rtl |}.
+  << :a :b :c >>.
+  BIND (<<( ?s ?p ?o )>> AS ?t)
+}
+"#
+        );
+        assert_eq!(format_sparql(&out, 80), out);
+    }
+
+    #[test]
+    fn format_long_annotation_block_breaks() {
+        let input = "CONSTRUCT { ?s ?p ?o {| :source ?g ; :confidence ?c ; :by [ :name \"a name long enough to break\" ] |} } WHERE { [ :p :o ] :q ?s }";
+        let out = format_sparql(input, 60);
+        assert_eq!(
+            out,
+            r#"CONSTRUCT {
+  ?s ?p ?o {|
+    :source ?g;
+    :confidence ?c;
+    :by [ :name "a name long enough to break" ]
+  |}
+}
+WHERE {
+  [ :p :o ] :q ?s
+}
+"#
+        );
+        assert_eq!(format_sparql(&out, 60), out);
+    }
+
+    #[test]
     fn format_update() {
         let rule = Rule::new(SyntaxKind::UpdateUnit);
         let input = "PREFIX ex: <http://ex/> INSERT DATA { ex:a ex:b ex:c } ; DELETE { ?s ex:p ?o } WHERE { ?s ex:p ?o . FILTER(?o>1) }";

@@ -98,7 +98,7 @@ fn main() {
         // dir key: "sparql10_syntax_sparql3" etc. from "sparql10/syntax-sparql3"
         let dir_key = rel_dir.replace('/', "_").replace('-', "_");
         if let Ok(content) = fs::read_to_string(&manifest_path) {
-            let mut tests = parse_sparql_manifest(&content, &dir, assumed_base, &dir_key);
+            let mut tests = parse_sparql_manifest(&content, &dir, assumed_base, &dir_key, false);
             all_sparql.append(&mut tests);
             println!("cargo:rerun-if-changed={}", manifest_path);
         }
@@ -107,6 +107,41 @@ fn main() {
     fs::write(
         Path::new(&out_dir).join("sparql_tests.rs"),
         generate_tests(&all_sparql, "sparql"),
+    )
+    .unwrap();
+
+    // ── SPARQL 1.2 ────────────────────────────────────────────────────────────
+    // Every directory of the 1.2 suite. Besides its syntax tests, the query
+    // or update of each evaluation test must parse too: those cover the new
+    // functions (LANGDIR, TRIPLE, isTRIPLE, ...) and `!!`, which the syntax
+    // tests leave out.
+    let sparql12_dirs = [
+        "codepoint-escapes",
+        "eval-triple-terms",
+        "expression",
+        "grouping",
+        "lang-basedir",
+        "rdf11",
+        "syntax",
+        "syntax-triple-terms-negative",
+        "syntax-triple-terms-positive",
+        "version",
+    ];
+    let mut all_sparql12: Vec<TestEntry> = Vec::new();
+    for name in sparql12_dirs {
+        let dir = format!("{}/sparql12/{}", sparql_base, name);
+        let manifest_path = format!("{}/manifest.ttl", dir);
+        let content = fs::read_to_string(&manifest_path).unwrap_or_else(|_| {
+            panic!("cannot read {manifest_path}: run `git submodule update --init conformance/rdf-tests`")
+        });
+        let assumed_base = format!("https://w3c.github.io/rdf-tests/sparql/sparql12/{}/", name);
+        let dir_key = format!("sparql12_{}", name.replace('-', "_"));
+        all_sparql12.append(&mut parse_sparql_manifest(&content, &dir, &assumed_base, &dir_key, true));
+        println!("cargo:rerun-if-changed={}", manifest_path);
+    }
+    fs::write(
+        Path::new(&out_dir).join("sparql12_tests.rs"),
+        generate_tests(&all_sparql12, "sparql"),
     )
     .unwrap();
 }
@@ -241,12 +276,16 @@ fn parse_rdf_manifest(
 //
 // Strategy: sliding-window scan — for each `mf:action` line, look back up to
 // 15 lines to find the test type and local name.
+//
+// With `eval_queries`, the query (`qt:query <x.rq>`) or update
+// (`ut:request <x.ru>`) of an evaluation test becomes a positive syntax test.
 
 fn parse_sparql_manifest(
     content: &str,
     base_dir: &str,
     assumed_base: &str,
     dir_key: &str,
+    eval_queries: bool,
 ) -> Vec<TestEntry> {
     let lines: Vec<&str> = content.lines().collect();
 
@@ -263,12 +302,20 @@ fn parse_sparql_manifest(
 
     let mut entries: Vec<TestEntry> = Vec::new();
 
+    let eval_markers = ["mf:QueryEvaluationTest", "mf:UpdateEvaluationTest"];
+    fn eval_query_at(t: &str) -> Option<&str> {
+        ["qt:query", "ut:request"]
+            .iter()
+            .find_map(|key| t.find(key).map(|at| &t[at..]))
+    }
+
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
-        if !t.starts_with("mf:action") {
+        let eval_query = if eval_queries { eval_query_at(t) } else { None };
+        if !t.starts_with("mf:action") && eval_query.is_none() {
             continue;
         }
-        let file = match extract_angle_value(t) {
+        let file = match extract_angle_value(eval_query.unwrap_or(t)) {
             Some(f) => f,
             None => continue,
         };
@@ -290,6 +337,10 @@ fn parse_sparql_manifest(
                 test_type = Some(TestType::PositiveSyntax);
             } else if neg_markers.iter().any(|&m| wt.contains(m)) {
                 test_type = Some(TestType::NegativeSyntax);
+            } else if eval_markers.iter().any(|&m| wt.contains(m)) {
+                // An evaluation test's query is valid; its `mf:action` is a
+                // blank node, so only a `qt:query` / `ut:request` line counts.
+                test_type = eval_query.is_some().then_some(TestType::PositiveSyntax);
             }
 
             // Local name: line starts with optional whitespace then ':identifier'

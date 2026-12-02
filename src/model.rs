@@ -68,10 +68,24 @@ impl Display for RDFLiteral {
             StringStyle::SingleLong => "'''",
             StringStyle::Single => "'",
         };
+        let direction = match self.direction {
+            Some(d) => format!("--{d}"),
+            None => String::new(),
+        };
         match (&self.lang, &self.ty) {
             (None, None) => write!(f, "{}{}{}", quote, self.value, quote),
             (None, Some(t)) => write!(f, "{}{}{}^^{}", quote, self.value, quote, t.value()),
-            (Some(l), None) => write!(f, "{}{}{}@{}", quote, self.value, quote, l.value()),
+            (Some(l), None) => {
+                write!(
+                    f,
+                    "{}{}{}@{}{}",
+                    quote,
+                    self.value,
+                    quote,
+                    l.value(),
+                    direction
+                )
+            }
             (Some(l), Some(t)) => {
                 write!(
                     f,

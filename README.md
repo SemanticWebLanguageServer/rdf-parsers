@@ -18,9 +18,12 @@ cargo test -p conformance --test trig_conformance
 cargo test -p conformance --test ntriples_conformance
 cargo test -p conformance --test n3_conformance
 cargo test -p conformance --test sparql_conformance
+cargo test -p conformance --test sparql12_conformance
 ```
 
 The N3 suite covers its Turtle tests (with the N3 verdict where N3 differs from Turtle), its parser tests and its extended parser tests. The reasoner tests are left out. Tests the N3 suite marks `rdft:Rejected` are generated with `#[ignore]` (run them with `-- --ignored`). N3 eval tests whose expected result holds formulas are checked for syntax only, since the converter does not represent formulas.
+
+The SPARQL suites run the syntax tests. The SPARQL 1.2 suite (a W3C Working Draft) also parses the query or update of each of its evaluation tests, as a positive syntax test: those cover the new functions (`LANGDIR`, `TRIPLE`, `isTRIPLE`, ...), which its syntax tests leave out.
 
 ### Results
 
@@ -30,7 +33,8 @@ The N3 suite covers its Turtle tests (with the N3 verdict where N3 differs from 
 | TriG (RDF 1.1) | 334 | 334 | | 100% |
 | N-Triples (RDF 1.1) | 70 | 70 | | 100% |
 | N3 | 1382 | 1382 | 123 | 100% |
-| SPARQL 1.0 / 1.1 | 319 | 372 | | 86% |
+| SPARQL 1.0 / 1.1 | 323 | 368 | | 88% |
+| SPARQL 1.2 | 223 | 245 | | 91% |
 
 ### Why some tests fail
 
@@ -38,8 +42,15 @@ The N3 suite covers its Turtle tests (with the N3 verdict where N3 differs from 
 The W3C suite labels these as "negative syntax tests", but they need validation beyond the grammar:
 
 - *Blank node reuse across graph boundaries*: reusing `_:x` in two separate graph patterns is forbidden by the SPARQL spec but accepted by the grammar.
-- *Blank nodes in DELETE templates* (SPARQL Update): `DELETE { ?a :p [] }` is syntactically well-formed; the prohibition on anonymous blank nodes in DELETE is a semantic rule.
-- *Nested aggregates / ungrouped variables*: `COUNT(COUNT(?x))` or projecting a variable not in the GROUP BY clause is a semantic error, not a grammar error.
+- *Blank nodes in DELETE templates* (SPARQL Update): `DELETE { ?a :p [] }` is syntactically well-formed; the prohibition on anonymous blank nodes in DELETE is a semantic rule. An annotation without a named reifier (`DELETE { ?s :p ?o {| :q 1 |} }`) introduces such a blank node too.
+- *Nested aggregates / ungrouped variables*: `COUNT(COUNT(?x))` or projecting a variable not in the GROUP BY clause is a semantic error, not a grammar error. So are a variable listed twice in `VALUES`, and a `VALUES` row with too many or too few values.
+- *Annotations after property paths* (SPARQL 1.2): a reifier (`~ :r`) or an annotation block (`{| ... |}`) may only follow an object whose predicate is an IRI, `a` or a variable. The grammar allows one after any path (`?s :p/:q ?o {| ... |}`).
+
+**SPARQL: codepoint escapes outside IRIs and strings.**
+SPARQL replaces `\u`/`\U` escapes anywhere in a query before parsing it (`\u0041SK {}` is `ASK {}`). The parser reads the text as written, so that the tree's ranges point into the editor's text. It reads escapes only where the grammar has them, in IRIs and strings.
+
+**SPARQL: `INSERT DATA`, `DELETE DATA` and `DELETE WHERE` across lines.**
+Each is lexed as one token with a single space, so a line break or a comment between the two words is an error.
 
 ## Known Limitations
 

@@ -285,52 +285,51 @@ fn n3_eval(action: &str, result: &str, base_iri: &str) {
 
 // ── SPARQL runners ───────────────────────────────────────────────────────────
 
+/// Every `\u`/`\U` escape in a string or IRI encodes a character.  The
+/// grammar accepts `'\uD800'`; the escape, half a surrogate pair, does not
+/// encode one.
+fn sparql_escapes_are_valid(src: &str) -> bool {
+    use rdf_parsers::resolve::{unescape_iri, unescape_string};
+    use sparql::parser::SyntaxKind as K;
+    tokenize::<K>(src).iter().all(|t| {
+        let text = &src[t.range.clone()];
+        match t.kind {
+            K::Iriref => unescape_iri(&text[1..text.len() - 1]).is_ok(),
+            K::StringLiteral1 | K::StringLiteral2 => {
+                unescape_string(&text[1..text.len() - 1]).is_ok()
+            }
+            K::StringLiteralLong1 | K::StringLiteralLong2 => {
+                unescape_string(&text[3..text.len() - 3]).is_ok()
+            }
+            _ => true,
+        }
+    })
+}
+
+/// Valid SPARQL: lexes, parses (as an update for `.ru` files, a query
+/// otherwise), and every escape encodes a character.
+fn sparql_is_valid(path: &str, src: &str) -> bool {
+    use sparql::parser::{Rule, SyntaxKind};
+    let root = if path.ends_with(".ru") {
+        SyntaxKind::UpdateUnit
+    } else {
+        SyntaxKind::QueryUnit
+    };
+    !has_lex_error_sparql(src)
+        && parse_fast(Rule::new(root), src).is_some()
+        && sparql_escapes_are_valid(src)
+}
+
 pub fn run_sparql_positive_syntax(path: &str) {
     let src = std::fs::read_to_string(path)
         .unwrap_or_else(|_| panic!("cannot read {}", path));
-    let no_lex_errors = !has_lex_error_sparql(&src);
-    let parse_ok = if path.ends_with(".ru") {
-        parse_fast(
-            sparql::parser::Rule::new(sparql::parser::SyntaxKind::UpdateUnit),
-            &src,
-        )
-        .is_some()
-    } else {
-        parse_fast(
-            sparql::parser::Rule::new(sparql::parser::SyntaxKind::QueryUnit),
-            &src,
-        )
-        .is_some()
-    };
-    assert!(
-        no_lex_errors && parse_ok,
-        "expected valid SPARQL syntax in {}",
-        path
-    );
+    assert!(sparql_is_valid(path, &src), "expected valid SPARQL syntax in {}", path);
 }
 
 pub fn run_sparql_negative_syntax(path: &str) {
     let src = std::fs::read_to_string(path)
         .unwrap_or_else(|_| panic!("cannot read {}", path));
-    let has_lex_err = has_lex_error_sparql(&src);
-    let parse_fails = if path.ends_with(".ru") {
-        parse_fast(
-            sparql::parser::Rule::new(sparql::parser::SyntaxKind::UpdateUnit),
-            &src,
-        )
-        .is_none()
-    } else {
-        parse_fast(
-            sparql::parser::Rule::new(sparql::parser::SyntaxKind::QueryUnit),
-            &src,
-        )
-        .is_none()
-    };
-    assert!(
-        has_lex_err || parse_fails,
-        "expected invalid SPARQL syntax in {}",
-        path
-    );
+    assert!(!sparql_is_valid(path, &src), "expected invalid SPARQL syntax in {}", path);
 }
 
 // ── normalized term / quad ───────────────────────────────────────────────────

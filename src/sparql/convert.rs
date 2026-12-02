@@ -39,7 +39,9 @@ pub fn convert(root: &Node) -> Turtle {
     let mut prefixes = Vec::new();
     let mut triples = Vec::new();
 
-    // Extract base and prefix declarations from any Prologue in the tree.
+    let mut versions = Vec::new();
+
+    // Extract base, prefix and version declarations from any Prologue in the tree.
     let mut prologues = Vec::new();
     collect_descendants(root, SyntaxKind::Prologue, &mut prologues);
     for prologue in &prologues {
@@ -49,12 +51,17 @@ pub fn convert(root: &Node) -> Turtle {
         for pd in children(prologue, SyntaxKind::PrefixDecl) {
             prefixes.push(Spanned(convert_prefix_decl(&pd), text_range(&pd)));
         }
+        for vd in children(prologue, SyntaxKind::VersionDecl) {
+            versions.push(Spanned(convert_version_decl(&vd), text_range(&vd)));
+        }
     }
 
     // Collect all triple patterns from the entire tree.
     collect_triples(root, &mut triples);
 
-    Turtle::new(base, prefixes, triples)
+    let mut doc = Turtle::new(base, prefixes, triples);
+    doc.versions = versions;
+    doc
 }
 
 fn collect_triples(node: &Node, triples: &mut Vec<Spanned<Triple>>) {
@@ -118,11 +125,28 @@ fn convert_prefix_decl(node: &Node) -> TurtlePrefix {
     }
 }
 
+fn convert_version_decl(node: &Node) -> String {
+    // VersionDecl ::= 'VERSION' VersionSpecifier
+    // VersionSpecifier ::= STRING_LITERAL1 | STRING_LITERAL2
+    child(node, SyntaxKind::VersionSpecifier)
+        .and_then(|spec| spec.children().next())
+        .map(|s| strip_string_delimiters(&terminal_text(&s)).0.to_string())
+        .unwrap_or_default()
+}
+
 // ── TriplesSameSubject (CONSTRUCT, TriplesTemplate) ──────────────────────────
 
 fn convert_triples_same_subject(node: &Node) -> Triple {
     // TriplesSameSubject ::= VarOrTerm PropertyListNotEmpty | TriplesNode PropertyList
-    let (subject, po_node) = if let Some(vot) = child(node, SyntaxKind::VarOrTerm) {
+    //                      | ReifiedTripleBlock
+    // ReifiedTripleBlock ::= ReifiedTriple PropertyList
+    let (subject, po_node) = if let Some(block) = child(node, SyntaxKind::ReifiedTripleBlock) {
+        (
+            reified_triple_subject(&block),
+            child(&block, SyntaxKind::PropertyList)
+                .and_then(|pl| child(&pl, SyntaxKind::PropertyListNotEmpty)),
+        )
+    } else if let Some(vot) = child(node, SyntaxKind::VarOrTerm) {
         let range = text_range(&vot);
         (
             Spanned(convert_var_or_term(&vot), range),
@@ -154,9 +178,17 @@ fn convert_triples_same_subject(node: &Node) -> Triple {
 
 fn convert_triples_same_subject_path(node: &Node) -> Triple {
     // TriplesSameSubjectPath ::= Subject1 PropertyListPathNotEmpty | Subject2 PropertyListPath
+    //                          | ReifiedTripleBlockPath
     // Subject1 ::= VarOrTerm
     // Subject2 ::= TriplesNodePath
-    let (subject, po_node) = if let Some(s1) = child(node, SyntaxKind::Subject1) {
+    // ReifiedTripleBlockPath ::= ReifiedTriple PropertyListPath
+    let (subject, po_node) = if let Some(block) = child(node, SyntaxKind::ReifiedTripleBlockPath) {
+        (
+            reified_triple_subject(&block),
+            child(&block, SyntaxKind::PropertyListPath)
+                .and_then(|pl| child(&pl, SyntaxKind::PropertyListPathNotEmpty)),
+        )
+    } else if let Some(s1) = child(node, SyntaxKind::Subject1) {
         let range = text_range(&s1);
         let term = child(&s1, SyntaxKind::VarOrTerm)
             .map(|v| convert_var_or_term(&v))
@@ -201,26 +233,41 @@ fn convert_property_list_not_empty(node: &Node) -> Vec<Spanned<PO>> {
         .into_iter()
         .zip(object_lists.into_iter())
         .map(|(v, ol)| {
-            let range = text_range(&v).start..text_range(&ol).end;
             let pred_range = text_range(&v);
-            let predicate = convert_verb(&v);
-            let objects = convert_object_list(&ol);
-            Spanned(
-                PO {
-                    annotations: Vec::new(),
-                    predicate: Spanned(predicate, pred_range),
-                    object: objects,
-                },
-                range,
-            )
+            let predicate = Spanned(convert_verb(&v), pred_range);
+            po(predicate, &ol, convert_object_list(&ol))
         })
         .collect()
+}
+
+/// A predicate with its objects, each with its RDF 1.2 annotations.  The
+/// span runs from the predicate to the end of the object list.
+fn po(
+    predicate: Spanned<Term>,
+    object_list: &Node,
+    objects: Vec<(Spanned<Term>, Vec<Spanned<Annotation>>)>,
+) -> Spanned<PO> {
+    let range = predicate.span().start..text_range(object_list).end;
+    let (object, annotations): (Vec<_>, Vec<_>) = objects.into_iter().unzip();
+    let annotations = if annotations.iter().all(Vec::is_empty) {
+        Vec::new()
+    } else {
+        annotations
+    };
+    Spanned(
+        PO {
+            predicate,
+            object,
+            annotations,
+        },
+        range,
+    )
 }
 
 fn convert_property_list_path_not_empty(node: &Node) -> Vec<Spanned<PO>> {
     // PropertyListPathNotEmpty ::=
     //   (VerbPath | VerbSimple) ObjectListPath
-    //   (';' ((VerbPath | VerbSimple) ObjectList)?)*
+    //   (';' ((VerbPath | VerbSimple) ObjectListPath)?)*
     //
     // Walk children in order, pairing verbs with their object lists.
     let mut result = Vec::new();
@@ -237,32 +284,8 @@ fn convert_property_list_path_not_empty(node: &Node) -> Vec<Spanned<PO>> {
             }
             SyntaxKind::ObjectListPath => {
                 if let Some((pred, pred_range)) = current_verb.take() {
-                    let obj_range = text_range(&child_node);
-                    let range = pred_range.start..obj_range.end;
                     let objects = convert_object_list_path(&child_node);
-                    result.push(Spanned(
-                        PO {
-                            annotations: Vec::new(),
-                            predicate: Spanned(pred, pred_range),
-                            object: objects,
-                        },
-                        range,
-                    ));
-                }
-            }
-            SyntaxKind::ObjectList => {
-                if let Some((pred, pred_range)) = current_verb.take() {
-                    let obj_range = text_range(&child_node);
-                    let range = pred_range.start..obj_range.end;
-                    let objects = convert_object_list(&child_node);
-                    result.push(Spanned(
-                        PO {
-                            annotations: Vec::new(),
-                            predicate: Spanned(pred, pred_range),
-                            object: objects,
-                        },
-                        range,
-                    ));
+                    result.push(po(Spanned(pred, pred_range), &child_node, objects));
                 }
             }
             _ => {}
@@ -318,63 +341,178 @@ fn convert_verb_simple(node: &Node) -> Term {
 
 // ── object lists ─────────────────────────────────────────────────────────────
 
-fn convert_object_list(node: &Node) -> Vec<Spanned<Term>> {
+fn convert_object_list(node: &Node) -> Vec<(Spanned<Term>, Vec<Spanned<Annotation>>)> {
     // ObjectList ::= Object (',' Object)*
-    // Object ::= GraphNode
+    // Object ::= GraphNode Annotation?
     children(node, SyntaxKind::Object)
-        .map(|o| {
-            let range = text_range(&o);
-            Spanned(convert_object(&o), range)
-        })
+        .map(|o| annotated_object(&o, SyntaxKind::GraphNode, convert_graph_node))
         .collect()
 }
 
-fn convert_object(node: &Node) -> Term {
-    // Object ::= GraphNode
-    child(node, SyntaxKind::GraphNode)
-        .map(|gn| convert_graph_node(&gn))
-        .unwrap_or(Term::Invalid)
-}
-
-fn convert_object_list_path(node: &Node) -> Vec<Spanned<Term>> {
+fn convert_object_list_path(node: &Node) -> Vec<(Spanned<Term>, Vec<Spanned<Annotation>>)> {
     // ObjectListPath ::= ObjectPath (',' ObjectPath)*
+    // ObjectPath ::= GraphNodePath AnnotationPath?
     children(node, SyntaxKind::ObjectPath)
-        .map(|op| {
-            let range = text_range(&op);
-            Spanned(convert_object_path(&op), range)
-        })
+        .map(|op| annotated_object(&op, SyntaxKind::GraphNodePath, convert_graph_node_path))
         .collect()
 }
 
-fn convert_object_path(node: &Node) -> Term {
-    // ObjectPath ::= GraphNodePath
-    child(node, SyntaxKind::GraphNodePath)
-        .map(|gnp| convert_graph_node_path(&gnp))
-        .unwrap_or(Term::Invalid)
+/// An `Object` or `ObjectPath`: the term, spanned over its graph node (not
+/// the annotations after it), and its annotations.
+fn annotated_object(
+    node: &Node,
+    graph_node: SyntaxKind,
+    convert: fn(&Node) -> Term,
+) -> (Spanned<Term>, Vec<Spanned<Annotation>>) {
+    let term = match child(node, graph_node) {
+        Some(gn) => Spanned(convert(&gn), text_range(&gn)),
+        None => Spanned(Term::Invalid, text_range(node)),
+    };
+    let annotations = node
+        .children()
+        .find(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::Annotation | SyntaxKind::AnnotationPath
+            )
+        })
+        .map(|a| convert_annotations(&a))
+        .unwrap_or_default();
+    (term, annotations)
 }
 
 // ── graph nodes ──────────────────────────────────────────────────────────────
 
 fn convert_graph_node(node: &Node) -> Term {
-    // GraphNode ::= VarOrTerm | TriplesNode
+    // GraphNode ::= VarOrTerm | TriplesNode | ReifiedTriple
     if let Some(vot) = child(node, SyntaxKind::VarOrTerm) {
         convert_var_or_term(&vot)
     } else if let Some(tn) = child(node, SyntaxKind::TriplesNode) {
         convert_triples_node(&tn)
+    } else if let Some(rt) = child(node, SyntaxKind::ReifiedTriple) {
+        convert_reified_triple(&rt)
     } else {
         Term::Invalid
     }
 }
 
 fn convert_graph_node_path(node: &Node) -> Term {
-    // GraphNodePath ::= VarOrTerm | TriplesNodePath
+    // GraphNodePath ::= VarOrTerm | TriplesNodePath | ReifiedTriple
     if let Some(vot) = child(node, SyntaxKind::VarOrTerm) {
         convert_var_or_term(&vot)
     } else if let Some(tnp) = child(node, SyntaxKind::TriplesNodePath) {
         convert_triples_node_path(&tnp)
+    } else if let Some(rt) = child(node, SyntaxKind::ReifiedTriple) {
+        convert_reified_triple(&rt)
     } else {
         Term::Invalid
     }
+}
+
+// ── RDF 1.2: reified triples, triple terms, annotations ──────────────────────
+
+/// The subject of a `ReifiedTripleBlock` or `ReifiedTripleBlockPath`: its
+/// reified triple.
+fn reified_triple_subject(block: &Node) -> Spanned<Term> {
+    match child(block, SyntaxKind::ReifiedTriple) {
+        Some(rt) => Spanned(convert_reified_triple(&rt), text_range(&rt)),
+        None => Spanned(Term::Invalid, text_range(block)),
+    }
+}
+
+fn convert_reified_triple(node: &Node) -> Term {
+    // ReifiedTriple ::= '<<' ReifiedTripleSubject Verb ReifiedTripleObject Reifier? '>>'
+    let triple = convert_triple_parts(
+        node,
+        SyntaxKind::ReifiedTripleSubject,
+        SyntaxKind::ReifiedTripleObject,
+    );
+    let reifier =
+        child(node, SyntaxKind::Reifier).map(|r| Spanned(convert_reifier(&r), text_range(&r)));
+    Term::Reified(Box::new(ReifiedTriple { triple, reifier }))
+}
+
+fn convert_triple_term(node: &Node) -> Term {
+    // TripleTerm ::= '<<(' TripleTermSubject Verb TripleTermObject ')>>'
+    Term::TripleTerm(Box::new(convert_triple_parts(
+        node,
+        SyntaxKind::TripleTermSubject,
+        SyntaxKind::TripleTermObject,
+    )))
+}
+
+/// Subject, `Verb` and object of a reified triple or triple term.  The
+/// subject and object nodes each wrap one term (`Var`, `iri`, a literal,
+/// `BlankNode`, `ReifiedTriple` or `TripleTerm`).
+fn convert_triple_parts(node: &Node, subject: SyntaxKind, object: SyntaxKind) -> TripleTerm {
+    let invalid = || Spanned(Term::Invalid, text_range(node));
+    let part = |kind| {
+        child(node, kind)
+            .map(|n| Spanned(convert_single_term(&n), text_range(&n)))
+            .unwrap_or_else(invalid)
+    };
+    let predicate = child(node, SyntaxKind::Verb)
+        .map(|v| Spanned(convert_verb(&v), text_range(&v)))
+        .unwrap_or_else(invalid);
+    TripleTerm {
+        subject: part(subject),
+        predicate,
+        object: part(object),
+    }
+}
+
+/// The term a node such as `GraphTerm`, `ReifiedTripleSubject` or
+/// `VarOrReifierId` wraps.
+fn convert_single_term(node: &Node) -> Term {
+    node.children()
+        .find_map(|inner| {
+            Some(match inner.kind() {
+                SyntaxKind::Var => convert_var(&inner),
+                SyntaxKind::Iri => Term::NamedNode(convert_iri(&inner)),
+                SyntaxKind::Rdfliteral => Term::Literal(Literal::RDF(convert_rdf_literal(&inner))),
+                SyntaxKind::NumericLiteral => Term::Literal(convert_numeric_literal(&inner)),
+                SyntaxKind::BooleanLiteral => Term::Literal(convert_boolean_literal(&inner)),
+                SyntaxKind::BlankNode => Term::BlankNode(convert_blank_node(&inner)),
+                SyntaxKind::ReifiedTriple => convert_reified_triple(&inner),
+                SyntaxKind::TripleTerm => convert_triple_term(&inner),
+                _ => return None,
+            })
+        })
+        .unwrap_or(Term::Invalid)
+}
+
+fn convert_reifier(node: &Node) -> Reifier {
+    // Reifier ::= '~' VarOrReifierId?
+    // VarOrReifierId ::= Var | iri | BlankNode
+    let id = child(node, SyntaxKind::VarOrReifierId)
+        .map(|v| Spanned(convert_single_term(&v), text_range(&v)));
+    Reifier { id }
+}
+
+fn convert_annotations(node: &Node) -> Vec<Spanned<Annotation>> {
+    // Annotation ::= (Reifier | AnnotationBlock)+
+    // AnnotationPath ::= (Reifier | AnnotationBlockPath)+
+    // AnnotationBlock ::= '{|' PropertyListNotEmpty '|}'
+    // AnnotationBlockPath ::= '{|' PropertyListPathNotEmpty '|}'
+    node.children()
+        .filter_map(|c| {
+            let annotation = match c.kind() {
+                SyntaxKind::Reifier => Annotation::Reifier(convert_reifier(&c)),
+                SyntaxKind::AnnotationBlock => Annotation::Block(
+                    child(&c, SyntaxKind::PropertyListNotEmpty)
+                        .map(|n| convert_property_list_not_empty(&n))
+                        .unwrap_or_default(),
+                ),
+                SyntaxKind::AnnotationBlockPath => Annotation::Block(
+                    child(&c, SyntaxKind::PropertyListPathNotEmpty)
+                        .map(|n| convert_property_list_path_not_empty(&n))
+                        .unwrap_or_default(),
+                ),
+                _ => return None,
+            };
+            Some(Spanned(annotation, text_range(&c)))
+        })
+        .collect()
 }
 
 // ── terms ────────────────────────────────────────────────────────────────────
@@ -421,21 +559,17 @@ fn convert_var(node: &Node) -> Term {
 
 fn convert_graph_term(node: &Node) -> Term {
     // GraphTerm ::= iri | RDFLiteral | NumericLiteral | BooleanLiteral | BlankNode | NIL
-    if let Some(iri) = child(node, SyntaxKind::Iri) {
-        Term::NamedNode(convert_iri(&iri))
-    } else if let Some(rdf) = child(node, SyntaxKind::Rdfliteral) {
-        Term::Literal(Literal::RDF(convert_rdf_literal(&rdf)))
-    } else if let Some(num) = child(node, SyntaxKind::NumericLiteral) {
-        Term::Literal(convert_numeric_literal(&num))
-    } else if let Some(b) = child(node, SyntaxKind::BooleanLiteral) {
-        Term::Literal(Literal::Boolean(b.text().to_string().trim() == "true"))
-    } else if let Some(bn) = child(node, SyntaxKind::BlankNode) {
-        Term::BlankNode(convert_blank_node(&bn))
-    } else if child(node, SyntaxKind::Nil).is_some() {
+    //             | TripleTerm
+    if child(node, SyntaxKind::Nil).is_some() {
         Term::Collection(Vec::new())
     } else {
-        Term::Invalid
+        convert_single_term(node)
     }
+}
+
+fn convert_boolean_literal(node: &Node) -> Literal {
+    // BooleanLiteral ::= 'true' | 'false', case-insensitive like every keyword
+    Literal::Boolean(node.text().to_string().trim().eq_ignore_ascii_case("true"))
 }
 
 // ── compound nodes ───────────────────────────────────────────────────────────
@@ -566,6 +700,7 @@ fn convert_numeric_literal(node: &Node) -> Literal {
 
 fn convert_rdf_literal(node: &Node) -> RDFLiteral {
     // RDFLiteral ::= String (LANGTAG | '^^' iri)?
+    // LANGTAG (`LANG_DIR` in SPARQL 1.2) ::= '@' [a-zA-Z]+ ('-' [a-zA-Z0-9]+)* ('--' [a-zA-Z]+)?
     let offset: usize = node.text_range().start().into();
 
     let (value, quote_style, len) = if let Some(str_node) = child(node, SyntaxKind::MyString) {
@@ -581,23 +716,37 @@ fn convert_rdf_literal(node: &Node) -> RDFLiteral {
         (String::new(), StringStyle::Double, 0)
     };
 
-    let lang = child(node, SyntaxKind::Langtag).map(|n| {
-        let span = text_range(&n);
-        let text = terminal_text(&n);
-        let value = text.strip_prefix('@').unwrap_or(&text).to_string();
-        Spanned(value, span)
-    });
+    let (lang, direction) = match child(node, SyntaxKind::Langtag) {
+        Some(n) => {
+            let text = terminal_text(&n);
+            let (lang, direction) = split_lang_dir(text.strip_prefix('@').unwrap_or(&text));
+            (Some(Spanned(lang.to_string(), text_range(&n))), direction)
+        }
+        None => (None, None),
+    };
 
     let ty = child(node, SyntaxKind::Iri).map(|n| Spanned(convert_iri(&n), text_range(&n)));
 
     RDFLiteral {
-        direction: None,
+        direction,
         value,
         quote_style,
         lang,
         ty,
         idx: offset,
         len,
+    }
+}
+
+/// Splits `en--ltr` into the language tag and its base direction.  RDF 1.2
+/// has two directions, `ltr` and `rtl`, both lower case: a tag with any
+/// other suffix (`en--LTR`, `en--foo`) stays whole, without a direction, so
+/// it is not mistaken for a valid one.
+fn split_lang_dir(tag: &str) -> (&str, Option<Direction>) {
+    match tag.split_once("--") {
+        Some((lang, "ltr")) => (lang, Some(Direction::Ltr)),
+        Some((lang, "rtl")) => (lang, Some(Direction::Rtl)),
+        _ => (tag, None),
     }
 }
 
@@ -918,6 +1067,275 @@ mod tests {
         assert_eq!(doc.triples.len(), 1);
         let t = doc.triples[0].value();
         assert!(nn_eq(term_nn(t.subject.value()), &prefixed("ex", "alice")));
+    }
+
+    // ── SPARQL 1.2 ───────────────────────────────────────────────────────────
+
+    fn assert_no_errors(input: &str, update: bool) {
+        let root = if update {
+            lang::SyntaxKind::UpdateUnit
+        } else {
+            lang::SyntaxKind::QueryUnit
+        };
+        let (result, _) = crate_parse(lang::Rule::new(root), input);
+        assert_eq!(result.errors.len(), 0, "{input}: {:?}", result.errors);
+    }
+
+    fn term_reified(t: &Term) -> &ReifiedTriple {
+        match t {
+            Term::Reified(r) => r,
+            other => panic!("expected reified triple, got {:?}", other),
+        }
+    }
+
+    fn term_triple(t: &Term) -> &TripleTerm {
+        match t {
+            Term::TripleTerm(t) => t,
+            other => panic!("expected triple term, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_version_decls() {
+        let input = "VERSION \"1.2\" VERSION '1.2-basic' SELECT * { ?s ?p ?o }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        let versions: Vec<_> = doc.versions.iter().map(|v| v.value().as_str()).collect();
+        assert_eq!(versions, ["1.2", "1.2-basic"]);
+        assert_eq!(doc.versions[0].span(), &(0..13));
+    }
+
+    #[test]
+    fn test_reified_triple_subject() {
+        let input = "SELECT * { << ?s :p :o ~ :r >> :source ?g ; :q 1 }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        assert_eq!(doc.triples.len(), 1);
+        let t = doc.triples[0].value();
+        let r = term_reified(t.subject.value());
+        assert_eq!(term_var(r.triple.subject.value()), "s");
+        assert!(nn_eq(
+            term_nn(r.triple.predicate.value()),
+            &prefixed("", "p")
+        ));
+        assert!(nn_eq(term_nn(r.triple.object.value()), &prefixed("", "o")));
+        let id = r.reifier.as_ref().unwrap().value().id.as_ref().unwrap();
+        assert!(nn_eq(term_nn(id.value()), &prefixed("", "r")));
+        assert_eq!(t.po.len(), 2);
+        assert_eq!(&input[t.subject.span().clone()], "<< ?s :p :o ~ :r >>");
+    }
+
+    #[test]
+    fn test_reified_triple_without_properties() {
+        // `ReifiedTripleBlock ::= ReifiedTriple PropertyList`: the list may
+        // be empty, in a template as in a pattern.
+        let input = "CONSTRUCT { << :a :b :c >> . } WHERE { << ?a :b ?c ~ >> . }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        assert_eq!(doc.triples.len(), 2);
+        for t in &doc.triples {
+            term_reified(t.subject.value());
+            assert!(t.po.is_empty());
+        }
+        let r = term_reified(doc.triples[1].subject.value());
+        assert_eq!(r.reifier.as_ref().unwrap().value().id, None);
+    }
+
+    #[test]
+    fn test_triple_terms_nest() {
+        let input = "SELECT * { ?s :p <<( :a a <<( ?x :b \"c\"@en--ltr )>> )>> }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        let po = doc.triples[0].value().po[0].value();
+        let outer = term_triple(po.object[0].value());
+        assert!(matches!(
+            outer.predicate.value(),
+            Term::NamedNode(NamedNode::A(_))
+        ));
+        let inner = term_triple(outer.object.value());
+        assert_eq!(term_var(inner.subject.value()), "x");
+        match term_lit(inner.object.value()) {
+            Literal::RDF(l) => {
+                assert_eq!(l.lang.as_ref().unwrap().value(), "en");
+                assert_eq!(l.direction, Some(Direction::Ltr));
+            }
+            other => panic!("expected a string, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_annotations_follow_their_object() {
+        let input = "SELECT * { ?s :p :o1 , :o2 ~ :r {| :q ?v ; :w 1 |} ~ {| :z 2 |} }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        let po = doc.triples[0].value().po[0].value();
+        assert_eq!(po.object.len(), 2);
+        assert!(po.annotations_of(0).is_empty());
+        let a = po.annotations_of(1);
+        assert_eq!(a.len(), 4);
+        match a[0].value() {
+            Annotation::Reifier(r) => {
+                assert!(nn_eq(
+                    term_nn(r.id.as_ref().unwrap().value()),
+                    &prefixed("", "r")
+                ))
+            }
+            other => panic!("expected a reifier, got {:?}", other),
+        }
+        match a[1].value() {
+            Annotation::Block(pos) => assert_eq!(pos.len(), 2),
+            other => panic!("expected a block, got {:?}", other),
+        }
+        assert_eq!(a[2].value(), &Annotation::Reifier(Reifier { id: None }));
+        assert!(matches!(a[3].value(), Annotation::Block(pos) if pos.len() == 1));
+        // The object's span stops before its annotations.
+        assert_eq!(&input[po.object[1].span().clone()], ":o2");
+    }
+
+    #[test]
+    fn test_annotation_in_template() {
+        let input = "CONSTRUCT { ?s :p ?o {| :source ?g |} } WHERE { GRAPH ?g { ?s :p ?o } }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        let po = doc.triples[0].value().po[0].value();
+        assert!(matches!(po.annotations_of(0), [a] if matches!(a.value(), Annotation::Block(_))));
+    }
+
+    #[test]
+    fn test_reified_triple_object_in_blank_node() {
+        let input = "SELECT * { ?s :p [ :q << :a :b ?c >> ] }";
+        assert_no_errors(input, false);
+        let doc = parse(input);
+        let object = doc.triples[0].value().po[0].value().object[0].value();
+        match term_bn(object) {
+            BlankNode::Unnamed(pos, _, _) => {
+                let r = term_reified(pos[0].value().object[0].value());
+                assert_eq!(term_var(r.triple.object.value()), "c");
+                assert!(r.reifier.is_none());
+            }
+            other => panic!("expected a blank node property list, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_base_direction() {
+        let lit = |input: &str| {
+            let doc = parse(input);
+            match term_lit(doc.triples[0].value().po[0].value().object[0].value()) {
+                Literal::RDF(l) => (l.lang.as_ref().map(|l| l.value().clone()), l.direction),
+                other => panic!("expected a string, got {:?}", other),
+            }
+        };
+        let lang = |s: &str| Some(s.to_string());
+        assert_eq!(
+            lit("SELECT * { ?s ?p 'x'@en-GB--rtl }"),
+            (lang("en-GB"), Some(Direction::Rtl))
+        );
+        assert_eq!(lit("SELECT * { ?s ?p 'x'@en }"), (lang("en"), None));
+        // Only lower case `ltr` and `rtl` are base directions.
+        assert_eq!(
+            lit("SELECT * { ?s ?p 'x'@en--LTR }"),
+            (lang("en--LTR"), None)
+        );
+        assert_eq!(
+            lit("SELECT * { ?s ?p 'x'@en--foo }"),
+            (lang("en--foo"), None)
+        );
+    }
+
+    #[test]
+    fn test_boolean_keywords_ignore_case() {
+        let doc = parse("SELECT * { ?s ?p TRUE , False }");
+        let objects = &doc.triples[0].value().po[0].value().object;
+        assert_eq!(*term_lit(objects[0].value()), Literal::Boolean(true));
+        assert_eq!(*term_lit(objects[1].value()), Literal::Boolean(false));
+    }
+
+    #[test]
+    fn test_sparql12_expressions_and_values() {
+        for input in [
+            "SELECT * { ?s ?p ?o BIND(<<( ?s ?p ?o )>> AS ?t) FILTER(isTRIPLE(?t) && SUBJECT(?t) = ?s) }",
+            "SELECT (TRIPLE(?s, ?p, ?o) AS ?t) (LANGDIR(?o) AS ?d) WHERE { ?s ?p ?o FILTER(hasLANG(?o) || !!hasLANGDIR(?o)) }",
+            "SELECT (STRLANGDIR('x', 'en', 'ltr') AS ?x) (PREDICATE(?t) AS ?p) (OBJECT(?t) AS ?o) {}",
+            "SELECT * { VALUES ?t { <<( :s :p <<( :a a 'b' )>> )>> UNDEF } }",
+            "SELECT * { BIND(<<( :s :p <<( ?x :q 1 )>> )>> AS ?t) }",
+            "SELECT * { ?s ?p \"\\u00e9\" , <http://ex/\\u00e9> }",
+        ] {
+            assert_no_errors(input, false);
+        }
+    }
+
+    #[test]
+    fn test_sparql12_updates() {
+        let input = "INSERT DATA { << :a :b :c >> :p :o . :s :p :o ~ :r {| :y :z |} } ;
+DELETE { ?s :p ?o } INSERT { ?s :q ?o {| :was :p |} } WHERE { ?s :p ?o ~ ?r }";
+        assert_no_errors(input, true);
+        let doc = parse_update(input);
+        assert_eq!(doc.triples.len(), 5);
+    }
+
+    #[test]
+    fn test_resolves_to_rdf_12() {
+        // Constant data (INSERT DATA) resolves like Turtle 1.2: a reified
+        // triple and an annotation each state `rdf:reifies` of a triple term.
+        let input = "PREFIX : <http://ex/>
+INSERT DATA { << :a :b :c ~ :r1 >> :p :o . :s :p 'x'@en--rtl ~ :r2 {| :q :v |} }";
+        let doc = parse_update(input);
+        let rdf = crate::resolve::resolve(&doc, None);
+        assert!(rdf.errors.is_empty(), "{:?}", rdf.errors);
+        let quads: Vec<String> = rdf
+            .quads
+            .iter()
+            .map(|q| format!("{} {} {}", q.subject, q.predicate, q.object))
+            .collect();
+        let reifies = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>";
+        for expected in [
+            format!("<http://ex/r1> {reifies} <<( <http://ex/a> <http://ex/b> <http://ex/c> )>>"),
+            "<http://ex/r1> <http://ex/p> <http://ex/o>".to_string(),
+            "<http://ex/s> <http://ex/p> \"x\"@en--rtl".to_string(),
+            format!("<http://ex/r2> {reifies} <<( <http://ex/s> <http://ex/p> \"x\"@en--rtl )>>"),
+            "<http://ex/r2> <http://ex/q> <http://ex/v>".to_string(),
+        ] {
+            assert!(
+                quads.contains(&expected),
+                "missing {expected} in {quads:#?}"
+            );
+        }
+        assert_eq!(quads.len(), 5, "{quads:#?}");
+    }
+
+    #[test]
+    fn test_recovers_unclosed_sparql12_brackets() {
+        // Half-typed constructs close where the next statement starts; the
+        // statement after them is untouched.
+        for (input, expected) in [
+            (
+                "SELECT * { ?s :p :o {| :q :v . ?a :b :c }",
+                "AnnotationClose",
+            ),
+            ("SELECT * { << ?s :p :o :q :v . ?a :b :c }", "ReifiedClose"),
+            ("SELECT * { ?s :p <<( :a :b :c . ?a :b :c }", "TripleClose"),
+        ] {
+            let (result, _) = crate_parse(lang::Rule::new(lang::SyntaxKind::QueryUnit), input);
+            let errors = format!("{:?}", result.errors);
+            assert!(errors.contains(expected), "{input}: {errors}");
+            let doc = convert(&result.syntax::<lang::Lang>());
+            assert_eq!(doc.triples.len(), 2, "{input}");
+            let last = doc.triples[1].value();
+            assert_eq!(term_var(last.subject.value()), "a");
+        }
+    }
+
+    #[test]
+    fn test_stray_term_after_object_is_not_a_reifier() {
+        // Inventing a `~` costs more than reading the term as another
+        // object: a reifier is never required.
+        let (result, _) = crate_parse(
+            lang::Rule::new(lang::SyntaxKind::QueryUnit),
+            "SELECT * { ?s :p :o :r . }",
+        );
+        let doc = convert(&result.syntax::<lang::Lang>());
+        assert!(doc.triples[0].value().po[0].value().annotations.is_empty());
     }
 
     // ── incremental parsing ───────────────────────────────────────────────────
