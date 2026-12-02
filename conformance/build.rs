@@ -48,6 +48,22 @@ fn main() {
         .unwrap();
     println!("cargo:rerun-if-changed={}/manifest.ttl", nt_dir);
 
+    // ── N-Triples 1.2 ─────────────────────────────────────────────────────────
+    // The syntax and canonicalization (C14N) tests of the RDF 1.2 suite.
+    let mut all_nt12: Vec<TestEntry> = Vec::new();
+    for name in ["syntax", "c14n"] {
+        let dir = format!("{}/rdf-tests/rdf/rdf12/rdf-n-triples/{}", manifest_dir, name);
+        let manifest_path = format!("{}/manifest.ttl", dir);
+        let content = fs::read_to_string(&manifest_path).unwrap_or_else(|_| {
+            panic!("cannot read {manifest_path}: run `git submodule update --init conformance/rdf-tests`")
+        });
+        let assumed_base = format!("https://w3c.github.io/rdf-tests/rdf/rdf12/rdf-n-triples/{}/", name);
+        all_nt12.append(&mut parse_rdf_manifest(&content, "NTriples", &dir, &assumed_base));
+        println!("cargo:rerun-if-changed={}", manifest_path);
+    }
+    fs::write(Path::new(&out_dir).join("ntriples12_tests.rs"), generate_tests(&all_nt12, "ntriples"))
+        .unwrap();
+
     // ── N3 (w3c/N3 repository, submodule conformance/N3) ──────────────────────
     // The suite's Turtle tests (with N3 types where N3 differs from Turtle),
     // the parser tests and the extended parser tests. The reasoner tests
@@ -154,6 +170,9 @@ enum TestType {
     NegativeSyntax,
     NegativeEval,
     Eval,
+    /// Parse the action, write it in canonical N-Triples, compare with the
+    /// result as text.
+    C14N,
 }
 
 struct TestEntry {
@@ -206,6 +225,7 @@ fn parse_rdf_manifest(
     let negative = format!("Test{}NegativeSyntax", format);
     let neg_eval = format!("Test{}NegativeEval", format);
     let eval = format!("Test{}Eval", format);
+    let c14n = format!("Test{}PositiveC14N", format);
 
     let mut entries: Vec<TestEntry> = Vec::new();
     let mut cur_name: Option<String> = None;
@@ -260,6 +280,8 @@ fn parse_rdf_manifest(
                     Some(TestType::NegativeSyntax)
                 } else if t.contains(&eval) {
                     Some(TestType::Eval)
+                } else if t.contains(&c14n) {
+                    Some(TestType::C14N)
                 } else {
                     None
                 };
@@ -569,6 +591,7 @@ fn generate_tests(entries: &[TestEntry], format: &str) -> String {
             TestType::NegativeSyntax => format!("{}_negative_{}", format, suf),
             TestType::NegativeEval => format!("{}_negative_{}", format, suf),
             TestType::Eval => format!("{}_eval_{}", format, suf),
+            TestType::C14N => format!("{}_c14n_{}", format, suf),
         };
         // Names that differ only in case or punctuation (`D.n3`, `d-n3`).
         let mut fn_name = base_name.clone();
@@ -589,6 +612,16 @@ fn generate_tests(entries: &[TestEntry], format: &str) -> String {
                 Some(result) => format!(
                     "    conformance::run_{}_eval({:?}, {:?}, {:?});",
                     format, e.action, result, e.base_iri
+                ),
+                None => format!(
+                    "    conformance::run_{}_positive_syntax({:?});",
+                    format, e.action
+                ),
+            },
+            TestType::C14N => match &e.result {
+                Some(result) => format!(
+                    "    conformance::run_{}_c14n({:?}, {:?});",
+                    format, e.action, result
                 ),
                 None => format!(
                     "    conformance::run_{}_positive_syntax({:?});",

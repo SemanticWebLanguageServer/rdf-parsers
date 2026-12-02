@@ -25,14 +25,39 @@ fn terminal_text(node: &Node) -> String {
 }
 
 pub fn convert(root: &Node) -> Turtle {
-    let triples: Vec<Spanned<Triple>> = children(root, SyntaxKind::Triple)
-        .map(|t| {
-            let range = text_range(&t);
-            Spanned(convert_triple(&t), range)
-        })
-        .collect();
+    // ntriplesDoc ::= (directive | triple)*
+    // directive ::= versionDirective
+    let mut triples = Vec::new();
+    let mut versions = Vec::new();
+    for node in root.children() {
+        match node.kind() {
+            SyntaxKind::Triple => triples.push(Spanned(convert_triple(&node), text_range(&node))),
+            SyntaxKind::Directive => {
+                for vd in children(&node, SyntaxKind::VersionDirective) {
+                    versions.push(Spanned(convert_version(&vd), text_range(&vd)));
+                }
+            }
+            _ => {}
+        }
+    }
 
-    Turtle::new(None, Vec::new(), triples)
+    let mut doc = Turtle::new(None, Vec::new(), triples);
+    doc.versions = versions;
+    doc
+}
+
+/// The version string of `VERSION "1.2"`, without its quotes.
+fn convert_version(node: &Node) -> String {
+    // versionDirective ::= 'VERSION' versionSpecifier
+    // versionSpecifier ::= STRING_LITERAL_QUOTE
+    child(node, SyntaxKind::VersionSpecifier)
+        .and_then(|spec| child(&spec, SyntaxKind::StringLiteralQuote))
+        .map(|n| {
+            let text = terminal_text(&n);
+            let inner = text.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+            inner.unwrap_or(&text).to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn convert_triple(node: &Node) -> Triple {
@@ -99,8 +124,25 @@ fn convert_object(node: &Node) -> Term {
         Term::BlankNode(blank_node_from_label(&bnode))
     } else if let Some(lit) = child(node, SyntaxKind::Literal) {
         Term::Literal(convert_literal(&lit))
+    } else if let Some(tt) = child(node, SyntaxKind::TripleTerm) {
+        Term::TripleTerm(Box::new(convert_triple_term(&tt)))
     } else {
         Term::Invalid
+    }
+}
+
+/// `<<( s p o )>>`: the triple as a term, which does not assert it.
+fn convert_triple_term(node: &Node) -> TripleTerm {
+    // tripleTerm ::= '<<(' subject predicate object ')>>'
+    let part = |kind, convert: fn(&Node) -> Term| {
+        child(node, kind)
+            .map(|n| Spanned(convert(&n), text_range(&n)))
+            .unwrap_or_else(|| Spanned(Term::Invalid, text_range(node)))
+    };
+    TripleTerm {
+        subject: part(SyntaxKind::Subject, convert_subject),
+        predicate: part(SyntaxKind::Predicate, convert_predicate),
+        object: part(SyntaxKind::Object, convert_object),
     }
 }
 
@@ -132,18 +174,22 @@ fn convert_literal(node: &Node) -> Literal {
         (String::new(), 0)
     };
 
-    let lang = child(node, SyntaxKind::Langtag).map(|n| {
-        let span = text_range(&n);
-        let text = terminal_text(&n);
-        let value = text.strip_prefix('@').unwrap_or(&text).to_string();
-        Spanned(value, span)
-    });
+    // LANGTAG ::= '@' [a-zA-Z]+ ('-' [a-zA-Z0-9]+)* ('--' [a-zA-Z]+)?
+    // `@en--ltr` is the language tag `en` with base direction `ltr`.
+    let (lang, direction) = match child(node, SyntaxKind::Langtag) {
+        Some(n) => {
+            let text = terminal_text(&n);
+            let (lang, direction) = split_lang_dir(text.strip_prefix('@').unwrap_or(&text));
+            (Some(Spanned(lang.to_string(), text_range(&n))), direction)
+        }
+        None => (None, None),
+    };
 
     let ty =
         child(node, SyntaxKind::Iriref).map(|n| Spanned(iri_from_iriref_node(&n), text_range(&n)));
 
     Literal::RDF(RDFLiteral {
-        direction: None,
+        direction,
         value,
         quote_style: StringStyle::Double,
         lang,
@@ -343,6 +389,113 @@ mod tests {
         let doc = parse("<http://example.org/s> <http://example.org/p> <http://example.org/o> .");
         assert!(doc.base.is_none());
         assert!(doc.prefixes.is_empty());
+    }
+
+    // ── RDF 1.2 ───────────────────────────────────────────────────────────────
+
+    fn term_triple(t: &Term) -> &TripleTerm {
+        match t {
+            Term::TripleTerm(t) => t,
+            other => panic!("expected a triple term, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn version_directive() {
+        let src = "VERSION \"1.2\"\n<http://a> <http://b> <http://c> .";
+        let p = parse_raw(src);
+        assert_eq!(p.errors.len(), 0, "{:?}", p.errors);
+        let doc = parse(src);
+        let versions: Vec<_> = doc.versions.iter().map(|v| v.value().as_str()).collect();
+        assert_eq!(versions, ["1.2"]);
+        assert_eq!(doc.versions[0].span(), &(0..13));
+        assert_eq!(doc.triples.len(), 1);
+    }
+
+    #[test]
+    fn version_is_case_sensitive_and_takes_a_string() {
+        for src in [
+            "version \"1.2\"\n<http://a> <http://b> <http://c> .",
+            "VERSION 1.2\n<http://a> <http://b> <http://c> .",
+            "VERSION <http://v>\n<http://a> <http://b> <http://c> .",
+            "@version \"1.2\" .\n<http://a> <http://b> <http://c> .",
+        ] {
+            let p = parse_raw(src);
+            let lex_error = crate::tokenize::<lang::SyntaxKind>(src)
+                .iter()
+                .any(|t| t.kind == lang::SyntaxKind::Error);
+            assert!(lex_error || p.errors.len() > 0, "accepted {src:?}");
+        }
+    }
+
+    #[test]
+    fn nested_triple_terms() {
+        let doc = parse(
+            "<http://a> <http://b> <<( <http://s> <http://p> <<( _:x <http://q> \"o\" )>> )>> .",
+        );
+        assert_eq!(doc.triples.len(), 1);
+        let outer = term_triple(doc.triples[0].value().po[0].object[0].value());
+        assert!(nn_eq(
+            term_nn(outer.subject.value()),
+            &NamedNode::Full("http://s".to_string(), 0)
+        ));
+        let inner = term_triple(outer.object.value());
+        assert!(matches!(term_bn(inner.subject.value()), BlankNode::Named(n, _) if n == "x"));
+        assert!(matches!(term_lit(inner.object.value()), Literal::RDF(l) if l.value == "o"));
+    }
+
+    #[test]
+    fn triple_terms_only_as_objects() {
+        for src in [
+            "<<( <http://s> <http://p> <http://o> )>> <http://q> <http://z> .",
+            "<http://a> <<( <http://s> <http://p> <http://o> )>> <http://z> .",
+            "<http://a> <http://b> <<( \"s\" <http://p> <http://o> )>> .",
+        ] {
+            assert!(parse_raw(src).errors.len() > 0, "accepted {src:?}");
+        }
+    }
+
+    #[test]
+    fn base_direction() {
+        let doc = parse(concat!(
+            "<http://a> <http://b> \"x\"@en-GB--rtl .\n",
+            "<http://a> <http://b> \"y\"@en--LTR .\n",
+        ));
+        let lit = |i: usize| match term_lit(doc.triples[i].value().po[0].object[0].value()) {
+            Literal::RDF(l) => (l.lang.as_ref().map(|l| l.value().clone()), l.direction),
+            other => panic!("expected RDF literal, got {:?}", other),
+        };
+        assert_eq!(lit(0), (Some("en-GB".to_string()), Some(Direction::Rtl)));
+        // Only lower case `ltr` and `rtl` are directions; the resolver
+        // rejects the whole tag.
+        assert_eq!(lit(1), (Some("en--LTR".to_string()), None));
+    }
+
+    /// Without history.  With the history of `<a> <b> <o> .`, the parse
+    /// keeps `<o>` outside any bracket, as it was, and closes the triple
+    /// term before it (as Turtle closes a `[` and SPARQL a `<<(`).
+    #[test]
+    fn unclosed_triple_term_closes_before_the_next_triple() {
+        let doc = parse(
+            "<http://a> <http://b> <<( <http://s> <http://p> <http://o> .\n<http://c> <http://d> <http://e> .",
+        );
+        assert_eq!(doc.triples.len(), 2);
+        let tt = term_triple(doc.triples[0].value().po[0].object[0].value());
+        assert!(nn_eq(
+            term_nn(tt.object.value()),
+            &NamedNode::Full("http://o".to_string(), 0)
+        ));
+    }
+
+    #[test]
+    fn format_writes_the_canonical_layout() {
+        let src = "VERSION \"1.2\" <http://a><http://b><<(<http://s><http://p><<( _:x <http://q> \"o\"@en--ltr)>>)>>.";
+        let (p, _) = crate_parse(lang::Rule::new(lang::SyntaxKind::NtriplesDoc), src);
+        let out = lang::format::format(&p.syntax::<lang::Lang>(), 80);
+        assert_eq!(
+            out,
+            "VERSION \"1.2\"\n<http://a> <http://b> <<( <http://s> <http://p> <<( _:x <http://q> \"o\"@en--ltr )>> )>> .\n"
+        );
     }
 
     // ── incremental re-parse tests ────────────────────────────────────────────

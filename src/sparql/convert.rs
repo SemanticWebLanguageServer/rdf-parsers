@@ -738,18 +738,6 @@ fn convert_rdf_literal(node: &Node) -> RDFLiteral {
     }
 }
 
-/// Splits `en--ltr` into the language tag and its base direction.  RDF 1.2
-/// has two directions, `ltr` and `rtl`, both lower case: a tag with any
-/// other suffix (`en--LTR`, `en--foo`) stays whole, without a direction, so
-/// it is not mistaken for a valid one.
-fn split_lang_dir(tag: &str) -> (&str, Option<Direction>) {
-    match tag.split_once("--") {
-        Some((lang, "ltr")) => (lang, Some(Direction::Ltr)),
-        Some((lang, "rtl")) => (lang, Some(Direction::Rtl)),
-        _ => (tag, None),
-    }
-}
-
 fn strip_string_delimiters(text: &str) -> (&str, StringStyle) {
     if let Some(inner) = text
         .strip_prefix("\"\"\"")

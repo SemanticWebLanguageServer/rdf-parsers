@@ -76,6 +76,14 @@ pub enum ErrorKind {
     /// A triple term whose subject is not an IRI or blank node, or whose
     /// predicate is not an IRI (RDF 1.2).
     InvalidTripleTerm,
+    /// A language tag that is not well-formed BCP 47 (RFC 5646, section
+    /// 2.1), with the tag as written.  `en--LTR` is one: the base direction
+    /// must be `ltr` or `rtl`.
+    InvalidLanguageTag(String),
+    /// `rdf:langString` or `rdf:dirLangString` written as a literal's
+    /// datatype, with the datatype IRI.  Literals of those types have a
+    /// language tag, which `^^` cannot give them.
+    LanguageDatatype(String),
 }
 
 impl Display for ErrorKind {
@@ -89,6 +97,15 @@ impl Display for ErrorKind {
                 write!(
                     f,
                     "a triple term needs an IRI or blank node subject and an IRI predicate"
+                )
+            }
+            ErrorKind::InvalidLanguageTag(t) => {
+                write!(f, "'{t}' is not a well-formed language tag")
+            }
+            ErrorKind::LanguageDatatype(d) => {
+                write!(
+                    f,
+                    "a literal of datatype <{d}> needs a language tag, written '@tag'"
                 )
             }
         }
@@ -419,10 +436,22 @@ impl Resolver {
                     Ok(v) => v,
                     Err(kind) => return self.error(kind, span),
                 };
+                if let Some(tag) = &l.lang {
+                    if !well_formed_language_tag(tag.value()) {
+                        let kind = ErrorKind::InvalidLanguageTag(tag.value().clone());
+                        return self.error(kind, tag.span());
+                    }
+                }
                 let language = l.lang.as_ref().map(|x| x.value().to_lowercase());
                 let direction = l.direction.filter(|_| language.is_some());
                 let datatype = match (&l.ty, &language, direction) {
-                    (Some(nn), ..) => self.named(nn.value(), nn.span())?,
+                    (Some(nn), ..) => {
+                        let datatype = self.named(nn.value(), nn.span())?;
+                        if let Some("langString" | "dirLangString") = datatype.strip_prefix(RDF) {
+                            return self.error(ErrorKind::LanguageDatatype(datatype), nn.span());
+                        }
+                        datatype
+                    }
                     (None, Some(_), Some(_)) => format!("{RDF}dirLangString"),
                     (None, Some(_), None) => format!("{RDF}langString"),
                     (None, None, _) => format!("{XSD}string"),
@@ -458,6 +487,89 @@ impl Resolver {
             }
         })
     }
+}
+
+// ---- language tags --------------------------------------------------------------
+
+/// Whether `tag` is a well-formed BCP 47 language tag: it matches the ABNF
+/// of RFC 5646, section 2.1, ignoring case.  Well-formed is not valid: the
+/// subtags need not be registered.
+fn well_formed_language_tag(tag: &str) -> bool {
+    // The irregular grandfathered tags; the regular ones match `langtag`.
+    const IRREGULAR: [&str; 17] = [
+        "en-gb-oed",
+        "i-ami",
+        "i-bnn",
+        "i-default",
+        "i-enochian",
+        "i-hak",
+        "i-klingon",
+        "i-lux",
+        "i-mingo",
+        "i-navajo",
+        "i-pwn",
+        "i-tao",
+        "i-tay",
+        "i-tsu",
+        "sgn-be-fr",
+        "sgn-be-nl",
+        "sgn-ch-de",
+    ];
+    let tag = tag.to_ascii_lowercase();
+    if IRREGULAR.contains(&tag.as_str()) {
+        return true;
+    }
+    let sub: Vec<&str> = tag.split('-').collect();
+    let len = |s: &str, min: usize, max: usize| (min..=max).contains(&s.len());
+    let alpha = |s: &str, min, max| len(s, min, max) && s.bytes().all(|b| b.is_ascii_alphabetic());
+    let alnum =
+        |s: &str, min, max| len(s, min, max) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let digits = |s: &str| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit());
+    // privateuse = "x" 1*("-" (1*8alphanum)), the tag's last part
+    let private = |rest: &[&str]| !rest.is_empty() && rest.iter().all(|s| alnum(s, 1, 8));
+    if sub[0] == "x" {
+        return private(&sub[1..]);
+    }
+    // language = 2*3ALPHA ["-" extlang] / 4ALPHA / 5*8ALPHA
+    if !alpha(sub[0], 2, 8) {
+        return false;
+    }
+    let mut i = 1;
+    let at = |i: usize| sub.get(i).copied().unwrap_or("");
+    if sub[0].len() <= 3 {
+        // extlang = 3ALPHA *2("-" 3ALPHA)
+        while i < 4 && alpha(at(i), 3, 3) {
+            i += 1;
+        }
+    }
+    // script = 4ALPHA
+    if alpha(at(i), 4, 4) {
+        i += 1;
+    }
+    // region = 2ALPHA / 3DIGIT
+    if alpha(at(i), 2, 2) || digits(at(i)) {
+        i += 1;
+    }
+    // variant = 5*8alphanum / (DIGIT 3alphanum)
+    while alnum(at(i), 5, 8) || (alnum(at(i), 4, 4) && at(i).as_bytes()[0].is_ascii_digit()) {
+        i += 1;
+    }
+    // extension = singleton 1*("-" (2*8alphanum)); a singleton is any
+    // alphanumeric but `x`
+    while alnum(at(i), 1, 1) && at(i) != "x" {
+        i += 1;
+        let start = i;
+        while alnum(at(i), 2, 8) {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+    }
+    if at(i) == "x" {
+        return private(&sub[i + 1..]);
+    }
+    i == sub.len()
 }
 
 // ---- escapes ------------------------------------------------------------------
@@ -532,7 +644,10 @@ pub fn unescape_local(s: &str) -> String {
 // ---- output -------------------------------------------------------------------
 
 impl Display for Node {
-    /// N-Triples syntax.
+    /// Canonical N-Triples (RDF 1.2 N-Triples, section 3): `\b`, `\t`,
+    /// `\n`, `\f`, `\r`, `\"` and `\\` in a string, `\u` and four
+    /// upper case hex digits for the other control characters, DEL, U+FFFE
+    /// and U+FFFF, every other character as itself.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Node::Iri(i) => write!(f, "<{i}>"),
@@ -547,10 +662,16 @@ impl Display for Node {
                 f.write_str("\"")?;
                 for c in lexical.chars() {
                     match c {
-                        '\\' => f.write_str("\\\\")?,
-                        '"' => f.write_str("\\\"")?,
+                        '\u{8}' => f.write_str("\\b")?,
+                        '\t' => f.write_str("\\t")?,
                         '\n' => f.write_str("\\n")?,
+                        '\u{c}' => f.write_str("\\f")?,
                         '\r' => f.write_str("\\r")?,
+                        '"' => f.write_str("\\\"")?,
+                        '\\' => f.write_str("\\\\")?,
+                        '\0'..='\u{1f}' | '\u{7f}' | '\u{fffe}' | '\u{ffff}' => {
+                            write!(f, "\\u{:04X}", c as u32)?
+                        }
                         c => write!(f, "{c}")?,
                     }
                 }
@@ -961,6 +1082,108 @@ mod tests {
                 format!("_:b1 {REIFIES} {t} ."),
                 "_:b1 <http://ex/q2> <http://ex/v2> .".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn well_formed_language_tags() {
+        for tag in [
+            "en",
+            "EN-gb",
+            "zh-Hant-TW",
+            "sr-Latn-RS",
+            "de-CH-1996",
+            "es-419",
+            "zh-yue-HK",
+            "en-a-bbb-x-a-ccc",
+            "x-whatever",
+            "i-klingon",
+            "sgn-BE-FR",
+            "art-lojban",
+            "qaa-Qaaa-QM-x-southern",
+        ] {
+            assert!(well_formed_language_tag(tag), "{tag}");
+        }
+        for tag in [
+            "cantbethislong",
+            "e",
+            "en--ltr",
+            "en--unk",
+            "en-",
+            "x",
+            "en-x",
+            "en-a",
+            "en-a-x-b",
+            "en-US-a-b",
+            "en-toolongsubtag",
+            "i-nonsense",
+        ] {
+            assert!(!well_formed_language_tag(tag), "{tag}");
+        }
+    }
+
+    #[test]
+    fn ntriples_literal_rules() {
+        use crate::ntriples;
+        let nt = |src: &str| {
+            let (p, _) = parse(ntriples::Rule::new(ntriples::SyntaxKind::NtriplesDoc), src);
+            resolve_ntriples(&ntriples::convert::convert(&p.syntax::<ntriples::Lang>()))
+        };
+        let error = |src: &str| {
+            let r = nt(src);
+            assert!(r.quads.is_empty(), "{src}");
+            let e = r.errors.into_iter().next().expect(src);
+            (e.kind, src[e.span].to_string())
+        };
+        assert_eq!(
+            error("<http://s> <http://p> \"x\"@cantbethislong ."),
+            (
+                ErrorKind::InvalidLanguageTag("cantbethislong".into()),
+                "@cantbethislong".into()
+            )
+        );
+        assert_eq!(
+            error("<http://s> <http://p> \"x\"@en--LTR ."),
+            (
+                ErrorKind::InvalidLanguageTag("en--LTR".into()),
+                "@en--LTR".into()
+            )
+        );
+        let lang_string = format!("{RDF}langString");
+        assert_eq!(
+            error(&format!("<http://s> <http://p> \"x\"^^<{lang_string}> .")),
+            (
+                ErrorKind::LanguageDatatype(lang_string.clone()),
+                format!("<{lang_string}>")
+            )
+        );
+        assert_eq!(
+            error(&format!(
+                "<http://s> <http://p> \"x\"^^<{RDF}dirLangString> ."
+            ))
+            .0,
+            ErrorKind::LanguageDatatype(format!("{RDF}dirLangString"))
+        );
+        let r = nt("<http://s> <http://p> <<( _:a <http://q> \"x\"@EN--rtl )>> .");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(
+            lines(&r),
+            [r#"<http://s> <http://p> <<( _:l1 <http://q> "x"@en--rtl )>> ."#]
+        );
+    }
+
+    #[test]
+    fn canonical_string_escapes() {
+        let lit = |lexical: &str| Node::Literal {
+            lexical: lexical.to_string(),
+            datatype: format!("{XSD}string"),
+            language: None,
+            direction: None,
+        };
+        assert_eq!(
+            lit("\0\u{7}\u{8}\t\n\u{b}\u{c}\r\u{e}\u{1f}\"\\\u{7f}\u{fffe}\u{ffff}é 'x'")
+                .to_string(),
+            r#""\u0000\u0007\b\t\n\u000B\f\r\u000E\u001F\"\\\u007F\uFFFE\uFFFFé 'x'""#
         );
     }
 

@@ -233,6 +233,19 @@ impl Display for Direction {
     }
 }
 
+/// Splits `en--ltr` into the language tag and its base direction.  RDF 1.2
+/// has two directions, `ltr` and `rtl`, both lower case: a tag with any
+/// other suffix (`en--LTR`, `en--foo`) stays whole, without a direction, so
+/// it is not mistaken for a valid one (the resolver then rejects the tag,
+/// which is not well-formed BCP 47).
+pub(crate) fn split_lang_dir(tag: &str) -> (&str, Option<Direction>) {
+    match tag.split_once("--") {
+        Some((lang, "ltr")) => (lang, Some(Direction::Ltr)),
+        Some((lang, "rtl")) => (lang, Some(Direction::Rtl)),
+        _ => (tag, None),
+    }
+}
+
 impl Display for TripleTerm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

@@ -216,6 +216,44 @@ pub fn run_ntriples_negative_syntax(path: &str) {
     assert!(!ntriples_is_valid(&src), "expected invalid N-Triples in {}", path);
 }
 
+/// The triples of `action`, a valid N-Triples document, written in
+/// canonical N-Triples, are the text of `result`.  The resolver relabels
+/// blank nodes, so labels compare up to renaming.
+pub fn run_ntriples_c14n(action: &str, result: &str) {
+    use rdf_parsers::resolve::resolve_ntriples;
+    let src = std::fs::read_to_string(action).unwrap_or_else(|_| panic!("cannot read {}", action));
+    let expected = std::fs::read_to_string(result).unwrap_or_else(|_| panic!("cannot read {}", result));
+    assert!(ntriples_is_valid(&src), "expected valid N-Triples in {}", action);
+    let doc = ntriples_doc(&src).expect("a valid document parses");
+    let got: String = resolve_ntriples(&doc).quads.iter().map(|q| q.to_string()).collect();
+    assert_eq!(
+        numbered_blank_nodes(&got),
+        numbered_blank_nodes(&expected),
+        "canonical form of {}",
+        action
+    );
+}
+
+/// N-Triples text with its blank node labels replaced by `_:b1`, `_:b2`,
+/// ... in order of first appearance.
+fn numbered_blank_nodes(text: &str) -> String {
+    use ntriples::parser::SyntaxKind;
+    let mut labels: HashMap<&str, String> = HashMap::new();
+    let mut out = String::with_capacity(text.len());
+    let mut end = 0;
+    for t in tokenize::<SyntaxKind>(text) {
+        if t.kind != SyntaxKind::BlankNodeLabel {
+            continue;
+        }
+        out.push_str(&text[end..t.range.start]);
+        let next = labels.len() + 1;
+        out.push_str(labels.entry(&text[t.range.clone()]).or_insert_with(|| format!("_:b{next}")));
+        end = t.range.end;
+    }
+    out.push_str(&text[end..]);
+    out
+}
+
 // ── N3 runners ───────────────────────────────────────────────────────────────
 
 /// Runs `f` on a thread with a 64 MiB stack.  `too-nested.n3` nests 1080

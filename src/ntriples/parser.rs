@@ -8,7 +8,7 @@ pub type SyntaxNode = rowan::SyntaxNode<Lang>;
 # [logos (subpattern PN_CHARS_U = r#"((?&PN_CHARS_BASE)|_)"#)]
 # [logos (subpattern PN_CHARS = r#"((?&PN_CHARS_U)|-|[0-9]|\u00B7|[\x{0300}-\x{036F}]|[\x{203F}-\x{2040}])"#)]
 # [logos (subpattern BLANK_NODE_LABEL = r#"_:((?&PN_CHARS_U)|[0-9])((((?&PN_CHARS)|\.))*(?&PN_CHARS))?"#)]
-# [logos (subpattern LANGTAG = r#"@([a-zA-Z])+(-([a-zA-Z0-9])+)*"#)]
+# [logos (subpattern LANGTAG = r#"@([a-zA-Z])+(-([a-zA-Z0-9])+)*(--([a-zA-Z])+)?"#)]
 # [logos (subpattern ECHAR = r#"\\[tbnrf"'\\]"#)]
 # [logos (subpattern STRING_LITERAL_QUOTE = r#""(([^\x{22}\x{5C}\x{A}\x{D}]|(?&ECHAR)|(?&UCHAR)))*""#)]
 #[repr(u16)]
@@ -19,15 +19,25 @@ pub enum SyntaxKind {
     #[regex(r"#[^\n]*", allow_greedy = true)]
     Comment,
     #[doc = r" producings"]
+    Directive,
     Literal,
     NtriplesDoc,
     Object,
     Predicate,
     Subject,
     Triple,
+    TripleTerm,
+    VersionDirective,
+    VersionSpecifier,
     #[doc = r" terminals"]
+    #[token(")>>")]
+    TripleClose,
     #[token(".")]
     Stop,
+    #[token("<<(")]
+    TripleOpen,
+    #[token("VERSION")]
+    VersionLit,
     #[token("^^")]
     Datatype,
     #[regex("(?&BLANK_NODE_LABEL)")]
@@ -78,6 +88,18 @@ mod definitions {
                     kind,
                     state: 1usize,
                 },
+                SyntaxKind::Directive => Rule {
+                    kind,
+                    state: 1usize,
+                },
+                SyntaxKind::VersionDirective => Rule {
+                    kind,
+                    state: 2usize,
+                },
+                SyntaxKind::VersionSpecifier => Rule {
+                    kind,
+                    state: 1usize,
+                },
                 SyntaxKind::Triple => Rule {
                     kind,
                     state: 4usize,
@@ -98,7 +120,14 @@ mod definitions {
                     kind,
                     state: 6usize,
                 },
+                SyntaxKind::TripleTerm => Rule {
+                    kind,
+                    state: 5usize,
+                },
+                SyntaxKind::TripleClose => Rule { kind, state: 0 },
                 SyntaxKind::Stop => Rule { kind, state: 0 },
+                SyntaxKind::TripleOpen => Rule { kind, state: 0 },
+                SyntaxKind::VersionLit => Rule { kind, state: 0 },
                 SyntaxKind::Datatype => Rule { kind, state: 0 },
                 SyntaxKind::BlankNodeLabel => Rule { kind, state: 0 },
                 SyntaxKind::Iriref => Rule { kind, state: 0 },
@@ -110,13 +139,20 @@ mod definitions {
     }
     pub fn first_tokens(kind: SyntaxKind) -> &'static [SyntaxKind] {
         match kind {
+            SyntaxKind::Directive => &[SyntaxKind::VersionLit],
             SyntaxKind::Literal => &[],
-            SyntaxKind::NtriplesDoc => &[],
-            SyntaxKind::Object => &[],
+            SyntaxKind::NtriplesDoc => &[SyntaxKind::VersionLit],
+            SyntaxKind::Object => &[SyntaxKind::TripleOpen],
             SyntaxKind::Predicate => &[],
             SyntaxKind::Subject => &[],
             SyntaxKind::Triple => &[],
+            SyntaxKind::TripleTerm => &[SyntaxKind::TripleOpen],
+            SyntaxKind::VersionDirective => &[SyntaxKind::VersionLit],
+            SyntaxKind::VersionSpecifier => &[],
+            SyntaxKind::TripleClose => &[SyntaxKind::TripleClose],
             SyntaxKind::Stop => &[SyntaxKind::Stop],
+            SyntaxKind::TripleOpen => &[SyntaxKind::TripleOpen],
+            SyntaxKind::VersionLit => &[SyntaxKind::VersionLit],
             SyntaxKind::Datatype => &[SyntaxKind::Datatype],
             SyntaxKind::BlankNodeLabel => &[SyntaxKind::BlankNodeLabel],
             SyntaxKind::Iriref => &[SyntaxKind::Iriref],
@@ -129,6 +165,9 @@ mod definitions {
     #[doc = r" progress without an error when `tok` is the current token."]
     pub fn can_start_with(kind: SyntaxKind, tok: SyntaxKind) -> bool {
         match kind {
+            SyntaxKind::Directive => {
+                matches!(tok, SyntaxKind::StringLiteralQuote | SyntaxKind::VersionLit)
+            }
             SyntaxKind::Literal => matches!(
                 tok,
                 SyntaxKind::Datatype
@@ -143,6 +182,8 @@ mod definitions {
                     | SyntaxKind::Iriref
                     | SyntaxKind::Langtag
                     | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::TripleClose
+                    | SyntaxKind::TripleOpen
             ),
             SyntaxKind::Predicate => matches!(tok, SyntaxKind::Iriref),
             SyntaxKind::Subject => matches!(tok, SyntaxKind::BlankNodeLabel | SyntaxKind::Iriref),
@@ -154,8 +195,27 @@ mod definitions {
                     | SyntaxKind::Langtag
                     | SyntaxKind::Stop
                     | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::TripleClose
+                    | SyntaxKind::TripleOpen
             ),
+            SyntaxKind::TripleTerm => matches!(
+                tok,
+                SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::Langtag
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::TripleClose
+                    | SyntaxKind::TripleOpen
+            ),
+            SyntaxKind::VersionDirective => {
+                matches!(tok, SyntaxKind::StringLiteralQuote | SyntaxKind::VersionLit)
+            }
+            SyntaxKind::VersionSpecifier => matches!(tok, SyntaxKind::StringLiteralQuote),
+            SyntaxKind::TripleClose => tok == SyntaxKind::TripleClose,
             SyntaxKind::Stop => tok == SyntaxKind::Stop,
+            SyntaxKind::TripleOpen => tok == SyntaxKind::TripleOpen,
+            SyntaxKind::VersionLit => tok == SyntaxKind::VersionLit,
             SyntaxKind::Datatype => tok == SyntaxKind::Datatype,
             SyntaxKind::BlankNodeLabel => tok == SyntaxKind::BlankNodeLabel,
             SyntaxKind::Iriref => tok == SyntaxKind::Iriref,
@@ -171,6 +231,10 @@ mod definitions {
     #[doc = r" (admissible — parent context might accept the terminal after a pop)."]
     pub fn state_dist(kind: SyntaxKind, state: usize, terminal: SyntaxKind) -> isize {
         match (kind, state, terminal) {
+            (SyntaxKind::Directive, 1usize, _) => match terminal {
+                SyntaxKind::VersionLit => 0,
+                _ => 1isize,
+            },
             (SyntaxKind::Literal, 2usize, _) => match terminal {
                 SyntaxKind::Langtag | SyntaxKind::Datatype => 0,
                 _ => 1isize,
@@ -184,7 +248,10 @@ mod definitions {
                 SyntaxKind::Iriref => 1isize,
                 SyntaxKind::Langtag => 2isize,
                 SyntaxKind::StringLiteralQuote => 2isize,
+                SyntaxKind::VersionLit => 2isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::TripleClose => 2isize,
+                SyntaxKind::TripleOpen => 2isize,
                 _ => 0,
             },
             (SyntaxKind::Literal, 5usize, _) => match terminal {
@@ -196,14 +263,23 @@ mod definitions {
                 _ => 1isize,
             },
             (SyntaxKind::NtriplesDoc, 2usize, _) => match terminal {
+                SyntaxKind::BlankNodeLabel | SyntaxKind::Iriref | SyntaxKind::VersionLit => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::NtriplesDoc, 3usize, _) => match terminal {
+                SyntaxKind::VersionLit => 0,
+                _ => 21isize,
+            },
+            (SyntaxKind::NtriplesDoc, 4usize, _) => match terminal {
                 SyntaxKind::BlankNodeLabel | SyntaxKind::Iriref => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Object, 1usize, _) => match terminal {
-                SyntaxKind::Langtag => 1isize,
-                SyntaxKind::Datatype => 1isize,
-                SyntaxKind::Stop => 1isize,
-                _ => 0,
+                SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::TripleOpen => 0,
+                _ => 1isize,
             },
             (SyntaxKind::Object, 2usize, _) => match terminal {
                 SyntaxKind::Iriref => 0,
@@ -216,6 +292,10 @@ mod definitions {
             (SyntaxKind::Object, 4usize, _) => match terminal {
                 SyntaxKind::StringLiteralQuote => 0,
                 _ => 1isize,
+            },
+            (SyntaxKind::Object, 5usize, _) => match terminal {
+                SyntaxKind::TripleOpen => 0,
+                _ => 4isize,
             },
             (SyntaxKind::Predicate, 1usize, _) => match terminal {
                 SyntaxKind::Iriref => 0,
@@ -238,10 +318,11 @@ mod definitions {
                 _ => 1isize,
             },
             (SyntaxKind::Triple, 2usize, _) => match terminal {
-                SyntaxKind::Langtag => 1isize,
-                SyntaxKind::Datatype => 1isize,
-                SyntaxKind::Stop => 1isize,
-                _ => 0,
+                SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::TripleOpen => 0,
+                _ => 1isize,
             },
             (SyntaxKind::Triple, 3usize, _) => match terminal {
                 SyntaxKind::Iriref => 0,
@@ -249,6 +330,55 @@ mod definitions {
             },
             (SyntaxKind::Triple, 4usize, _) => match terminal {
                 SyntaxKind::BlankNodeLabel | SyntaxKind::Iriref => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 1usize, _) => match terminal {
+                SyntaxKind::TripleClose => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 2usize, _) => match terminal {
+                SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::TripleOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 3usize, _) => match terminal {
+                SyntaxKind::Iriref => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 4usize, _) => match terminal {
+                SyntaxKind::BlankNodeLabel | SyntaxKind::Iriref => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 5usize, _) => match terminal {
+                SyntaxKind::BlankNodeLabel => 1isize,
+                SyntaxKind::Iriref => 1isize,
+                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::StringLiteralQuote => 2isize,
+                SyntaxKind::VersionLit => 2isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::TripleClose => 2isize,
+                _ => 0,
+            },
+            (SyntaxKind::VersionDirective, 1usize, _) => match terminal {
+                SyntaxKind::StringLiteralQuote => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::VersionDirective, 2usize, _) => match terminal {
+                SyntaxKind::BlankNodeLabel => 2isize,
+                SyntaxKind::Iriref => 2isize,
+                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::StringLiteralQuote => 1isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::TripleClose => 2isize,
+                SyntaxKind::TripleOpen => 2isize,
+                _ => 0,
+            },
+            (SyntaxKind::VersionSpecifier, 1usize, _) => match terminal {
+                SyntaxKind::StringLiteralQuote => 0,
                 _ => 1isize,
             },
             _ => 0,
@@ -278,6 +408,30 @@ mod definitions {
                     }));
                 }
                 (SyntaxKind::NtriplesDoc, 2usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                }
+                (SyntaxKind::NtriplesDoc, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Directive,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Directive,
+                    );
+                }
+                (SyntaxKind::NtriplesDoc, 4usize) => {
                     state.add_element_checked(
                         element
                             .pop_push(Rule {
@@ -290,6 +444,76 @@ mod definitions {
                             }),
                         SyntaxKind::Triple,
                     );
+                }
+                (SyntaxKind::Directive, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::Directive, 1usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::VersionDirective,
+                                state: 2usize,
+                            }),
+                        SyntaxKind::VersionDirective,
+                    );
+                }
+                (SyntaxKind::VersionDirective, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::VersionDirective, 1usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::VersionSpecifier,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::VersionSpecifier,
+                    );
+                }
+                (SyntaxKind::VersionDirective, 2usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::VersionLit);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 1usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 1usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::VersionSpecifier, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::VersionSpecifier, 1usize) => {
+                    let (matched, fb) =
+                        state.expect_as_inline(element, SyntaxKind::StringLiteralQuote);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
                 }
                 (SyntaxKind::Triple, 0usize) => {
                     if let Some(parent) = element.pop() {
@@ -440,6 +664,10 @@ mod definitions {
                         kind: self.kind,
                         state: 4usize,
                     }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 5usize,
+                    }));
                 }
                 (SyntaxKind::Object, 2usize) => {
                     let (matched, fb) = state.expect_as_inline(element, SyntaxKind::Iriref);
@@ -479,6 +707,20 @@ mod definitions {
                                 state: 6usize,
                             }),
                         SyntaxKind::Literal,
+                    );
+                }
+                (SyntaxKind::Object, 5usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::TripleTerm,
+                                state: 5usize,
+                            }),
+                        SyntaxKind::TripleTerm,
                     );
                 }
                 (SyntaxKind::Literal, 0usize) => {
@@ -562,8 +804,99 @@ mod definitions {
                         }));
                     }
                 }
+                (SyntaxKind::TripleTerm, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TripleTerm, 1usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::TripleClose);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::TripleTerm, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Object,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Object,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 2usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Predicate,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Predicate,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 3usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Subject,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Subject,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 5usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::TripleOpen);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 4usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::TripleClose, _) => {
+                    let added = state.expect_as(element, SyntaxKind::TripleClose);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
                 (SyntaxKind::Stop, _) => {
                     let added = state.expect_as(element, SyntaxKind::Stop);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TripleOpen, _) => {
+                    let added = state.expect_as(element, SyntaxKind::TripleOpen);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::VersionLit, _) => {
+                    let added = state.expect_as(element, SyntaxKind::VersionLit);
                     if let Some(parent) = added.pop() {
                         state.add_element(parent);
                     }
@@ -641,11 +974,15 @@ impl TokenTrait for SyntaxKind {
     }
     fn bracket_delta(&self) -> i8 {
         match self {
+            SyntaxKind::TripleOpen => 1,
+            SyntaxKind::TripleClose => -1,
             _ => 0,
         }
     }
     fn construct_cost(&self) -> isize {
         match self {
+            SyntaxKind::Directive => 20isize,
+            SyntaxKind::TripleTerm => 3isize,
             _ => 0,
         }
     }
@@ -688,7 +1025,175 @@ pub mod format {
     }
     fn format_hints(parent: SyntaxKind, token: SyntaxKind) -> (Hints, Hints) {
         match (parent, token) {
+            (SyntaxKind::Triple, SyntaxKind::Predicate) => (
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
+            (SyntaxKind::Triple, SyntaxKind::Object) => (
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
+            (SyntaxKind::TripleTerm, SyntaxKind::Predicate) => (
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
+            (SyntaxKind::TripleTerm, SyntaxKind::Object) => (
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
             (_, SyntaxKind::Stop) => (
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: true,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
+            (_, SyntaxKind::TripleOpen) => (
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
+            (_, SyntaxKind::TripleClose) => (
+                Hints {
+                    space: true,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+                Hints {
+                    space: false,
+                    line: false,
+                    hardline: false,
+                    blankline: false,
+                    indent: false,
+                    dedent: false,
+                    nest: false,
+                    glue: false,
+                    if_break: None,
+                },
+            ),
+            (_, SyntaxKind::VersionDirective) => (
                 Hints {
                     space: false,
                     line: false,
