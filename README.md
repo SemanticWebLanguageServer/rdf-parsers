@@ -30,11 +30,11 @@ The SPARQL suites run the syntax tests. The SPARQL 1.2 suite (a W3C Working Draf
 | Suite | Passing | Total | Ignored | % |
 |---|---|---|---|---|
 | Turtle (RDF 1.1) | 296 | 296 | | 100% |
-| TriG (RDF 1.1) | 334 | 334 | | 100% |
+| TriG (RDF 1.1) | 335 | 335 | | 100% |
 | N-Triples (RDF 1.1) | 70 | 70 | | 100% |
 | N3 | 1382 | 1382 | 123 | 100% |
-| SPARQL 1.0 / 1.1 | 323 | 368 | | 88% |
-| SPARQL 1.2 | 223 | 245 | | 91% |
+| SPARQL 1.0 / 1.1 | 325 | 371 | | 88% |
+| SPARQL 1.2 | 239 | 256 | | 93% |
 
 ### Why some tests fail
 
@@ -42,17 +42,18 @@ The SPARQL suites run the syntax tests. The SPARQL 1.2 suite (a W3C Working Draf
 The W3C suite labels these as "negative syntax tests", but they need validation beyond the grammar:
 
 - *Blank node reuse across graph boundaries*: reusing `_:x` in two separate graph patterns is forbidden by the SPARQL spec but accepted by the grammar.
-- *Blank nodes in DELETE templates* (SPARQL Update): `DELETE { ?a :p [] }` is syntactically well-formed; the prohibition on anonymous blank nodes in DELETE is a semantic rule. An annotation without a named reifier (`DELETE { ?s :p ?o {| :q 1 |} }`) introduces such a blank node too.
-- *Nested aggregates / ungrouped variables*: `COUNT(COUNT(?x))` or projecting a variable not in the GROUP BY clause is a semantic error, not a grammar error. So are a variable listed twice in `VALUES`, and a `VALUES` row with too many or too few values.
+- *Blank nodes in DELETE templates* (SPARQL Update): `DELETE { ?a :p [] }` is syntactically well-formed; the prohibition on anonymous blank nodes in DELETE is a semantic rule. An annotation without a named reifier (`DELETE { ?s :p ?o {| :q 1 |} }`, or the same in `DELETE DATA`) introduces such a blank node too.
+- *Nested aggregates / ungrouped variables*: `COUNT(COUNT(?x))` or projecting a variable not in the GROUP BY clause is a semantic error, not a grammar error. So are a variable listed twice in `VALUES`, a `VALUES` row with too many or too few values, and a `SELECT` expression that assigns a variable already in scope (`(COUNT(*) AS ?c)` when a trailing `VALUES` binds `?c`).
 - *Annotations after property paths* (SPARQL 1.2): a reifier (`~ :r`) or an annotation block (`{| ... |}`) may only follow an object whose predicate is an IRI, `a` or a variable. The grammar allows one after any path (`?s :p/:q ?o {| ... |}`).
-
-**SPARQL: codepoint escapes outside IRIs and strings.**
-SPARQL replaces `\u`/`\U` escapes anywhere in a query before parsing it (`\u0041SK {}` is `ASK {}`). The parser reads the text as written, so that the tree's ranges point into the editor's text. It reads escapes only where the grammar has them, in IRIs and strings.
 
 **SPARQL: `INSERT DATA`, `DELETE DATA` and `DELETE WHERE` across lines.**
 Each is lexed as one token with a single space, so a line break or a comment between the two words is an error.
 
 ## Known Limitations
+
+### SPARQL 1.0 / 1.1 codepoint escapes
+
+SPARQL 1.0 and 1.1 replace `\u`/`\U` escapes anywhere in a query before parsing it (`\u0041SK {}` is `ASK {}`). The parser reads the text as written, so that the tree's ranges point into the editor's text, and reads escapes only in IRIs and strings, as SPARQL 1.2 and Turtle do. The SPARQL 1.1 suite has no test for the difference.
 
 ### Fingerprint-based deduplication is approximate
 
