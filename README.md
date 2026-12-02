@@ -29,8 +29,8 @@ The SPARQL suites run the syntax tests. The SPARQL 1.2 suite (a W3C Working Draf
 
 | Suite | Passing | Total | Ignored | % |
 |---|---|---|---|---|
-| Turtle (RDF 1.1) | 296 | 296 | | 100% |
-| TriG (RDF 1.1) | 335 | 335 | | 100% |
+| Turtle (RDF 1.1) | 313 | 313 | | 100% |
+| TriG (RDF 1.1) | 356 | 356 | | 100% |
 | N-Triples (RDF 1.1) | 70 | 70 | | 100% |
 | N3 | 1382 | 1382 | 123 | 100% |
 | SPARQL 1.0 / 1.1 | 325 | 371 | | 88% |

@@ -180,7 +180,21 @@ fn sanitize(name: &str) -> String {
         .collect()
 }
 
-// ── RDF (Turtle / TriG) manifest parser ───────────────────────────────────────
+// ── RDF (Turtle / TriG / N-Triples) manifest parser ──────────────────────────
+//
+// A test starts on a line with its type, `rdf:type rdft:TestTurtleEval ;`,
+// after its subject on the same line or alone on the line before; and ends
+// with a line `.`.  The subject is `<#name>` (RDF 1.1) or `trs:name` (RDF
+// 1.2).
+
+/// The local name of a test's subject: `<#name>`, `:name` or `trs:name`.
+fn manifest_subject(token: &str) -> Option<String> {
+    if let Some(rest) = token.strip_prefix("<#") {
+        return rest.strip_suffix('>').map(str::to_string);
+    }
+    let (_, local) = token.split_once(':')?;
+    (!local.is_empty()).then(|| local.to_string())
+}
 
 fn parse_rdf_manifest(
     content: &str,
@@ -223,13 +237,21 @@ fn parse_rdf_manifest(
         }
     };
 
+    let mut last_subject: Option<String> = None;
     for line in content.lines() {
         let t = line.trim();
+        if t.starts_with('#') {
+            continue;
+        }
+        let words: Vec<&str> = t.split_whitespace().collect();
 
-        if t.starts_with("<#") && t.contains("rdf:type rdft:") {
+        if t.contains("rdf:type rdft:") {
             flush(cur_name.take(), cur_type.take(), cur_action.take(), cur_result.take(), &mut entries);
-            if let Some(name_end) = t.find('>') {
-                let name = t[2..name_end].to_string();
+            let name = match words[0] {
+                "rdf:type" => last_subject.take(),
+                subject => manifest_subject(subject),
+            };
+            if let Some(name) = name {
                 let test_type = if t.contains(&positive) {
                     Some(TestType::PositiveSyntax)
                 } else if t.contains(&neg_eval) {
@@ -246,6 +268,8 @@ fn parse_rdf_manifest(
                     cur_type = Some(ty);
                 }
             }
+        } else if words.len() == 1 {
+            last_subject = manifest_subject(words[0]);
         }
 
         if cur_name.is_some() {
