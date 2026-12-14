@@ -15,7 +15,7 @@ pub type SyntaxNode = rowan::SyntaxNode<Lang>;
 # [logos (subpattern PN_LOCAL = r#"((?&PN_CHARS_U)|:|[0-9]|(?&PLX))((((?&PN_CHARS)|\.|:|(?&PLX)))*((?&PN_CHARS)|:|(?&PLX)))?"#)]
 # [logos (subpattern PNAME_LN = r#"(?&PNAME_NS)(?&PN_LOCAL)"#)]
 # [logos (subpattern BLANK_NODE_LABEL = r#"_:((?&PN_CHARS_U)|[0-9])((((?&PN_CHARS)|\.))*(?&PN_CHARS))?"#)]
-# [logos (subpattern LANGTAG = r#"@([a-zA-Z])+(-([a-zA-Z0-9])+)*"#)]
+# [logos (subpattern LANG_DIR = r#"@([a-zA-Z])+(-([a-zA-Z0-9])+)*(--(ltr|rtl))?"#)]
 # [logos (subpattern INTEGER = r#"([+-])?([0-9])+"#)]
 # [logos (subpattern DECIMAL = r#"([+-])?([0-9])*\.([0-9])+"#)]
 # [logos (subpattern EXPONENT = r#"[eE]([+-])?([0-9])+"#)]
@@ -41,6 +41,9 @@ pub enum SyntaxKind {
     PrefixedName,
     Rdfliteral,
     MyString,
+    VersionSpecifier,
+    Annotation,
+    AnnotationBlock,
     Base,
     BlankNodePropertyList,
     Collection,
@@ -52,32 +55,53 @@ pub enum SyntaxKind {
     Predicate,
     PredicateObjectList,
     PrefixId,
+    ReifiedTriple,
+    Reifier,
+    RtObject,
+    RtSubject,
     SparqlBase,
     SparqlPrefix,
+    SparqlVersion,
     Statement,
     Subject,
+    TripleTerm,
     Triples,
+    TtObject,
+    TtSubject,
     TurtleDoc,
     Verb,
+    Version,
     #[doc = r" terminals"]
     #[token("(")]
     ClOpen,
     #[token(")")]
     ClClose,
+    #[token(")>>")]
+    TtClose,
     #[token(",")]
     Comma,
     #[token(".")]
     Stop,
     #[token(";")]
     Colon,
+    #[token("<<")]
+    RtOpen,
+    #[token("<<(")]
+    TtOpen,
+    #[token(">>")]
+    RtClose,
     #[token("@base")]
     BaseToken,
     #[token("@prefix")]
     PrefixToken,
+    #[token("@version")]
+    VersionToken,
     #[token("BASE", ignore(case))]
     SparqlBaseToken,
     #[token("PREFIX", ignore(case))]
     SparqlPrefixToken,
+    #[token("VERSION", ignore(case))]
+    SparqlVersionToken,
     #[token("[")]
     SqOpen,
     #[token("]")]
@@ -90,6 +114,12 @@ pub enum SyntaxKind {
     FalseLit,
     #[token("true")]
     TrueLit,
+    #[token("{|")]
+    AnnotOpen,
+    #[token("|}")]
+    AnnotClose,
+    #[token("~")]
+    Tilde,
     #[regex("(?&ANON)")]
     Anon,
     #[regex("(?&BLANK_NODE_LABEL)")]
@@ -102,8 +132,8 @@ pub enum SyntaxKind {
     Integer,
     #[regex("(?&IRIREF)")]
     Iriref,
-    #[regex("(?&LANGTAG)")]
-    Langtag,
+    #[regex("(?&LANG_DIR)")]
+    LangDir,
     #[regex("(?&PNAME_LN)")]
     PnameLn,
     #[regex("(?&PNAME_NS)")]
@@ -172,6 +202,10 @@ mod definitions {
                     kind,
                     state: 3usize,
                 },
+                SyntaxKind::Version => Rule {
+                    kind,
+                    state: 3usize,
+                },
                 SyntaxKind::SparqlBase => Rule {
                     kind,
                     state: 2usize,
@@ -179,6 +213,14 @@ mod definitions {
                 SyntaxKind::SparqlPrefix => Rule {
                     kind,
                     state: 3usize,
+                },
+                SyntaxKind::SparqlVersion => Rule {
+                    kind,
+                    state: 2usize,
+                },
+                SyntaxKind::VersionSpecifier => Rule {
+                    kind,
+                    state: 1usize,
                 },
                 SyntaxKind::Triples => Rule {
                     kind,
@@ -190,7 +232,7 @@ mod definitions {
                 },
                 SyntaxKind::ObjectList => Rule {
                     kind,
-                    state: 4usize,
+                    state: 6usize,
                 },
                 SyntaxKind::Verb => Rule {
                     kind,
@@ -248,28 +290,73 @@ mod definitions {
                     kind,
                     state: 1usize,
                 },
+                SyntaxKind::Reifier => Rule {
+                    kind,
+                    state: 5usize,
+                },
+                SyntaxKind::ReifiedTriple => Rule {
+                    kind,
+                    state: 7usize,
+                },
+                SyntaxKind::RtSubject => Rule {
+                    kind,
+                    state: 1usize,
+                },
+                SyntaxKind::RtObject => Rule {
+                    kind,
+                    state: 1usize,
+                },
+                SyntaxKind::TripleTerm => Rule {
+                    kind,
+                    state: 5usize,
+                },
+                SyntaxKind::TtSubject => Rule {
+                    kind,
+                    state: 1usize,
+                },
+                SyntaxKind::TtObject => Rule {
+                    kind,
+                    state: 1usize,
+                },
+                SyntaxKind::Annotation => Rule {
+                    kind,
+                    state: 1usize,
+                },
+                SyntaxKind::AnnotationBlock => Rule {
+                    kind,
+                    state: 3usize,
+                },
                 SyntaxKind::ClOpen => Rule { kind, state: 0 },
                 SyntaxKind::ClClose => Rule { kind, state: 0 },
+                SyntaxKind::TtClose => Rule { kind, state: 0 },
                 SyntaxKind::Comma => Rule { kind, state: 0 },
                 SyntaxKind::Stop => Rule { kind, state: 0 },
                 SyntaxKind::Colon => Rule { kind, state: 0 },
+                SyntaxKind::RtOpen => Rule { kind, state: 0 },
+                SyntaxKind::TtOpen => Rule { kind, state: 0 },
+                SyntaxKind::RtClose => Rule { kind, state: 0 },
                 SyntaxKind::BaseToken => Rule { kind, state: 0 },
                 SyntaxKind::PrefixToken => Rule { kind, state: 0 },
+                SyntaxKind::VersionToken => Rule { kind, state: 0 },
                 SyntaxKind::SparqlBaseToken => Rule { kind, state: 0 },
                 SyntaxKind::SparqlPrefixToken => Rule { kind, state: 0 },
+                SyntaxKind::SparqlVersionToken => Rule { kind, state: 0 },
                 SyntaxKind::SqOpen => Rule { kind, state: 0 },
                 SyntaxKind::SqClose => Rule { kind, state: 0 },
                 SyntaxKind::Datatype => Rule { kind, state: 0 },
                 SyntaxKind::Alit => Rule { kind, state: 0 },
                 SyntaxKind::FalseLit => Rule { kind, state: 0 },
                 SyntaxKind::TrueLit => Rule { kind, state: 0 },
+                SyntaxKind::AnnotOpen => Rule { kind, state: 0 },
+                SyntaxKind::AnnotClose => Rule { kind, state: 0 },
+                SyntaxKind::Tilde => Rule { kind, state: 0 },
                 SyntaxKind::Anon => Rule { kind, state: 0 },
                 SyntaxKind::BlankNodeLabel => Rule { kind, state: 0 },
                 SyntaxKind::Decimal => Rule { kind, state: 0 },
                 SyntaxKind::Double => Rule { kind, state: 0 },
                 SyntaxKind::Integer => Rule { kind, state: 0 },
                 SyntaxKind::Iriref => Rule { kind, state: 0 },
-                SyntaxKind::Langtag => Rule { kind, state: 0 },
+                SyntaxKind::LangDir => Rule { kind, state: 0 },
                 SyntaxKind::PnameLn => Rule { kind, state: 0 },
                 SyntaxKind::PnameNs => Rule { kind, state: 0 },
                 SyntaxKind::StringLiteralLongQuote => Rule { kind, state: 0 },
@@ -288,6 +375,9 @@ mod definitions {
             SyntaxKind::PrefixedName => &[],
             SyntaxKind::Rdfliteral => &[],
             SyntaxKind::MyString => &[],
+            SyntaxKind::VersionSpecifier => &[],
+            SyntaxKind::Annotation => &[SyntaxKind::AnnotOpen, SyntaxKind::Tilde],
+            SyntaxKind::AnnotationBlock => &[SyntaxKind::AnnotOpen],
             SyntaxKind::Base => &[SyntaxKind::BaseToken],
             SyntaxKind::BlankNodePropertyList => &[SyntaxKind::SqOpen],
             SyntaxKind::Collection => &[SyntaxKind::ClOpen],
@@ -296,67 +386,106 @@ mod definitions {
                 SyntaxKind::PrefixToken,
                 SyntaxKind::SparqlBaseToken,
                 SyntaxKind::SparqlPrefixToken,
+                SyntaxKind::SparqlVersionToken,
+                SyntaxKind::VersionToken,
             ],
             SyntaxKind::Iri => &[],
             SyntaxKind::Literal => &[SyntaxKind::FalseLit, SyntaxKind::TrueLit],
             SyntaxKind::Object => &[
                 SyntaxKind::ClOpen,
                 SyntaxKind::FalseLit,
+                SyntaxKind::RtOpen,
                 SyntaxKind::SqOpen,
                 SyntaxKind::TrueLit,
+                SyntaxKind::TtOpen,
             ],
             SyntaxKind::ObjectList => &[
                 SyntaxKind::ClOpen,
                 SyntaxKind::FalseLit,
+                SyntaxKind::RtOpen,
                 SyntaxKind::SqOpen,
                 SyntaxKind::TrueLit,
+                SyntaxKind::TtOpen,
             ],
             SyntaxKind::Predicate => &[],
             SyntaxKind::PredicateObjectList => &[SyntaxKind::Alit],
             SyntaxKind::PrefixId => &[SyntaxKind::PrefixToken],
+            SyntaxKind::ReifiedTriple => &[SyntaxKind::RtOpen],
+            SyntaxKind::Reifier => &[SyntaxKind::Tilde],
+            SyntaxKind::RtObject => &[
+                SyntaxKind::FalseLit,
+                SyntaxKind::RtOpen,
+                SyntaxKind::TrueLit,
+                SyntaxKind::TtOpen,
+            ],
+            SyntaxKind::RtSubject => &[SyntaxKind::RtOpen],
             SyntaxKind::SparqlBase => &[SyntaxKind::SparqlBaseToken],
             SyntaxKind::SparqlPrefix => &[SyntaxKind::SparqlPrefixToken],
+            SyntaxKind::SparqlVersion => &[SyntaxKind::SparqlVersionToken],
             SyntaxKind::Statement => &[
                 SyntaxKind::BaseToken,
                 SyntaxKind::ClOpen,
                 SyntaxKind::PrefixToken,
+                SyntaxKind::RtOpen,
                 SyntaxKind::SparqlBaseToken,
                 SyntaxKind::SparqlPrefixToken,
+                SyntaxKind::SparqlVersionToken,
                 SyntaxKind::SqOpen,
+                SyntaxKind::VersionToken,
             ],
             SyntaxKind::Subject => &[SyntaxKind::ClOpen],
-            SyntaxKind::Triples => &[SyntaxKind::ClOpen, SyntaxKind::SqOpen],
+            SyntaxKind::TripleTerm => &[SyntaxKind::TtOpen],
+            SyntaxKind::Triples => &[SyntaxKind::ClOpen, SyntaxKind::RtOpen, SyntaxKind::SqOpen],
+            SyntaxKind::TtObject => &[
+                SyntaxKind::FalseLit,
+                SyntaxKind::TrueLit,
+                SyntaxKind::TtOpen,
+            ],
+            SyntaxKind::TtSubject => &[],
             SyntaxKind::TurtleDoc => &[
                 SyntaxKind::BaseToken,
                 SyntaxKind::ClOpen,
                 SyntaxKind::PrefixToken,
+                SyntaxKind::RtOpen,
                 SyntaxKind::SparqlBaseToken,
                 SyntaxKind::SparqlPrefixToken,
+                SyntaxKind::SparqlVersionToken,
                 SyntaxKind::SqOpen,
+                SyntaxKind::VersionToken,
             ],
             SyntaxKind::Verb => &[SyntaxKind::Alit],
+            SyntaxKind::Version => &[SyntaxKind::VersionToken],
             SyntaxKind::ClOpen => &[SyntaxKind::ClOpen],
             SyntaxKind::ClClose => &[SyntaxKind::ClClose],
+            SyntaxKind::TtClose => &[SyntaxKind::TtClose],
             SyntaxKind::Comma => &[SyntaxKind::Comma],
             SyntaxKind::Stop => &[SyntaxKind::Stop],
             SyntaxKind::Colon => &[SyntaxKind::Colon],
+            SyntaxKind::RtOpen => &[SyntaxKind::RtOpen],
+            SyntaxKind::TtOpen => &[SyntaxKind::TtOpen],
+            SyntaxKind::RtClose => &[SyntaxKind::RtClose],
             SyntaxKind::BaseToken => &[SyntaxKind::BaseToken],
             SyntaxKind::PrefixToken => &[SyntaxKind::PrefixToken],
+            SyntaxKind::VersionToken => &[SyntaxKind::VersionToken],
             SyntaxKind::SparqlBaseToken => &[SyntaxKind::SparqlBaseToken],
             SyntaxKind::SparqlPrefixToken => &[SyntaxKind::SparqlPrefixToken],
+            SyntaxKind::SparqlVersionToken => &[SyntaxKind::SparqlVersionToken],
             SyntaxKind::SqOpen => &[SyntaxKind::SqOpen],
             SyntaxKind::SqClose => &[SyntaxKind::SqClose],
             SyntaxKind::Datatype => &[SyntaxKind::Datatype],
             SyntaxKind::Alit => &[SyntaxKind::Alit],
             SyntaxKind::FalseLit => &[SyntaxKind::FalseLit],
             SyntaxKind::TrueLit => &[SyntaxKind::TrueLit],
+            SyntaxKind::AnnotOpen => &[SyntaxKind::AnnotOpen],
+            SyntaxKind::AnnotClose => &[SyntaxKind::AnnotClose],
+            SyntaxKind::Tilde => &[SyntaxKind::Tilde],
             SyntaxKind::Anon => &[SyntaxKind::Anon],
             SyntaxKind::BlankNodeLabel => &[SyntaxKind::BlankNodeLabel],
             SyntaxKind::Decimal => &[SyntaxKind::Decimal],
             SyntaxKind::Double => &[SyntaxKind::Double],
             SyntaxKind::Integer => &[SyntaxKind::Integer],
             SyntaxKind::Iriref => &[SyntaxKind::Iriref],
-            SyntaxKind::Langtag => &[SyntaxKind::Langtag],
+            SyntaxKind::LangDir => &[SyntaxKind::LangDir],
             SyntaxKind::PnameLn => &[SyntaxKind::PnameLn],
             SyntaxKind::PnameNs => &[SyntaxKind::PnameNs],
             SyntaxKind::StringLiteralLongQuote => &[SyntaxKind::StringLiteralLongQuote],
@@ -381,7 +510,7 @@ mod definitions {
                 tok,
                 SyntaxKind::Datatype
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
                     | SyntaxKind::StringLiteralLongQuote
@@ -396,6 +525,43 @@ mod definitions {
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
             ),
+            SyntaxKind::VersionSpecifier => matches!(
+                tok,
+                SyntaxKind::StringLiteralQuote | SyntaxKind::StringLiteralSingleQuote
+            ),
+            SyntaxKind::AnnotationBlock => matches!(
+                tok,
+                SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
+                    | SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::ClClose
+                    | SyntaxKind::ClOpen
+                    | SyntaxKind::Colon
+                    | SyntaxKind::Comma
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Decimal
+                    | SyntaxKind::Double
+                    | SyntaxKind::FalseLit
+                    | SyntaxKind::Integer
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::LangDir
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
+                    | SyntaxKind::SqClose
+                    | SyntaxKind::SqOpen
+                    | SyntaxKind::StringLiteralLongQuote
+                    | SyntaxKind::StringLiteralLongSingleQuote
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
+                    | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
             SyntaxKind::Base => matches!(
                 tok,
                 SyntaxKind::BaseToken | SyntaxKind::Iriref | SyntaxKind::Stop
@@ -403,6 +569,8 @@ mod definitions {
             SyntaxKind::BlankNodePropertyList => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
@@ -415,20 +583,27 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
             ),
             SyntaxKind::Collection => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
@@ -441,16 +616,21 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
             ),
             SyntaxKind::Directive => matches!(
                 tok,
@@ -460,7 +640,11 @@ mod definitions {
                     | SyntaxKind::PrefixToken
                     | SyntaxKind::SparqlBaseToken
                     | SyntaxKind::SparqlPrefixToken
+                    | SyntaxKind::SparqlVersionToken
                     | SyntaxKind::Stop
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::VersionToken
             ),
             SyntaxKind::Iri => matches!(
                 tok,
@@ -474,7 +658,7 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
                     | SyntaxKind::StringLiteralLongQuote
@@ -486,6 +670,8 @@ mod definitions {
             SyntaxKind::Object => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
@@ -498,20 +684,27 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
             ),
             SyntaxKind::ObjectList => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
@@ -524,16 +717,21 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
             ),
             SyntaxKind::Predicate => matches!(
                 tok,
@@ -542,6 +740,8 @@ mod definitions {
             SyntaxKind::PredicateObjectList => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
@@ -554,16 +754,21 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
             ),
             SyntaxKind::PrefixId => matches!(
                 tok,
@@ -572,6 +777,90 @@ mod definitions {
                     | SyntaxKind::PrefixToken
                     | SyntaxKind::Stop
             ),
+            SyntaxKind::ReifiedTriple => matches!(
+                tok,
+                SyntaxKind::Alit
+                    | SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Decimal
+                    | SyntaxKind::Double
+                    | SyntaxKind::FalseLit
+                    | SyntaxKind::Integer
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::LangDir
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
+                    | SyntaxKind::StringLiteralLongQuote
+                    | SyntaxKind::StringLiteralLongSingleQuote
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
+                    | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
+            SyntaxKind::Reifier => matches!(
+                tok,
+                SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::Tilde
+            ),
+            SyntaxKind::RtObject => matches!(
+                tok,
+                SyntaxKind::Alit
+                    | SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Decimal
+                    | SyntaxKind::Double
+                    | SyntaxKind::FalseLit
+                    | SyntaxKind::Integer
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::LangDir
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
+                    | SyntaxKind::StringLiteralLongQuote
+                    | SyntaxKind::StringLiteralLongSingleQuote
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
+                    | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
+            SyntaxKind::RtSubject => matches!(
+                tok,
+                SyntaxKind::Alit
+                    | SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Decimal
+                    | SyntaxKind::Double
+                    | SyntaxKind::FalseLit
+                    | SyntaxKind::Integer
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::LangDir
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
+                    | SyntaxKind::StringLiteralLongQuote
+                    | SyntaxKind::StringLiteralLongSingleQuote
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
+                    | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
             SyntaxKind::SparqlBase => {
                 matches!(tok, SyntaxKind::Iriref | SyntaxKind::SparqlBaseToken)
             }
@@ -579,9 +868,17 @@ mod definitions {
                 tok,
                 SyntaxKind::Iriref | SyntaxKind::PnameNs | SyntaxKind::SparqlPrefixToken
             ),
+            SyntaxKind::SparqlVersion => matches!(
+                tok,
+                SyntaxKind::SparqlVersionToken
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+            ),
             SyntaxKind::Statement => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BaseToken
                     | SyntaxKind::BlankNodeLabel
@@ -595,12 +892,15 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
                     | SyntaxKind::PrefixToken
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SparqlBaseToken
                     | SyntaxKind::SparqlPrefixToken
+                    | SyntaxKind::SparqlVersionToken
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::Stop
@@ -608,11 +908,17 @@ mod definitions {
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+                    | SyntaxKind::VersionToken
             ),
             SyntaxKind::Subject => matches!(
                 tok,
                 SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
@@ -625,22 +931,51 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
             ),
-            SyntaxKind::Triples => matches!(
+            SyntaxKind::TripleTerm => matches!(
                 tok,
                 SyntaxKind::Alit
                     | SyntaxKind::Anon
                     | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Decimal
+                    | SyntaxKind::Double
+                    | SyntaxKind::FalseLit
+                    | SyntaxKind::Integer
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::LangDir
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::StringLiteralLongQuote
+                    | SyntaxKind::StringLiteralLongSingleQuote
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
+            SyntaxKind::Triples => matches!(
+                tok,
+                SyntaxKind::Alit
+                    | SyntaxKind::AnnotClose
+                    | SyntaxKind::AnnotOpen
+                    | SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
                     | SyntaxKind::ClClose
                     | SyntaxKind::ClOpen
                     | SyntaxKind::Colon
@@ -651,43 +986,94 @@ mod definitions {
                     | SyntaxKind::FalseLit
                     | SyntaxKind::Integer
                     | SyntaxKind::Iriref
-                    | SyntaxKind::Langtag
+                    | SyntaxKind::LangDir
                     | SyntaxKind::PnameLn
                     | SyntaxKind::PnameNs
+                    | SyntaxKind::RtClose
+                    | SyntaxKind::RtOpen
                     | SyntaxKind::SqClose
                     | SyntaxKind::SqOpen
                     | SyntaxKind::StringLiteralLongQuote
                     | SyntaxKind::StringLiteralLongSingleQuote
                     | SyntaxKind::StringLiteralQuote
                     | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::Tilde
                     | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
+            SyntaxKind::TtObject => matches!(
+                tok,
+                SyntaxKind::Alit
+                    | SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Datatype
+                    | SyntaxKind::Decimal
+                    | SyntaxKind::Double
+                    | SyntaxKind::FalseLit
+                    | SyntaxKind::Integer
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::LangDir
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
+                    | SyntaxKind::StringLiteralLongQuote
+                    | SyntaxKind::StringLiteralLongSingleQuote
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::TrueLit
+                    | SyntaxKind::TtClose
+                    | SyntaxKind::TtOpen
+            ),
+            SyntaxKind::TtSubject => matches!(
+                tok,
+                SyntaxKind::Anon
+                    | SyntaxKind::BlankNodeLabel
+                    | SyntaxKind::Iriref
+                    | SyntaxKind::PnameLn
+                    | SyntaxKind::PnameNs
             ),
             SyntaxKind::Verb => matches!(
                 tok,
                 SyntaxKind::Alit | SyntaxKind::Iriref | SyntaxKind::PnameLn | SyntaxKind::PnameNs
             ),
+            SyntaxKind::Version => matches!(
+                tok,
+                SyntaxKind::Stop
+                    | SyntaxKind::StringLiteralQuote
+                    | SyntaxKind::StringLiteralSingleQuote
+                    | SyntaxKind::VersionToken
+            ),
             SyntaxKind::ClOpen => tok == SyntaxKind::ClOpen,
             SyntaxKind::ClClose => tok == SyntaxKind::ClClose,
+            SyntaxKind::TtClose => tok == SyntaxKind::TtClose,
             SyntaxKind::Comma => tok == SyntaxKind::Comma,
             SyntaxKind::Stop => tok == SyntaxKind::Stop,
             SyntaxKind::Colon => tok == SyntaxKind::Colon,
+            SyntaxKind::RtOpen => tok == SyntaxKind::RtOpen,
+            SyntaxKind::TtOpen => tok == SyntaxKind::TtOpen,
+            SyntaxKind::RtClose => tok == SyntaxKind::RtClose,
             SyntaxKind::BaseToken => tok == SyntaxKind::BaseToken,
             SyntaxKind::PrefixToken => tok == SyntaxKind::PrefixToken,
+            SyntaxKind::VersionToken => tok == SyntaxKind::VersionToken,
             SyntaxKind::SparqlBaseToken => tok == SyntaxKind::SparqlBaseToken,
             SyntaxKind::SparqlPrefixToken => tok == SyntaxKind::SparqlPrefixToken,
+            SyntaxKind::SparqlVersionToken => tok == SyntaxKind::SparqlVersionToken,
             SyntaxKind::SqOpen => tok == SyntaxKind::SqOpen,
             SyntaxKind::SqClose => tok == SyntaxKind::SqClose,
             SyntaxKind::Datatype => tok == SyntaxKind::Datatype,
             SyntaxKind::Alit => tok == SyntaxKind::Alit,
             SyntaxKind::FalseLit => tok == SyntaxKind::FalseLit,
             SyntaxKind::TrueLit => tok == SyntaxKind::TrueLit,
+            SyntaxKind::AnnotOpen => tok == SyntaxKind::AnnotOpen,
+            SyntaxKind::AnnotClose => tok == SyntaxKind::AnnotClose,
+            SyntaxKind::Tilde => tok == SyntaxKind::Tilde,
             SyntaxKind::Anon => tok == SyntaxKind::Anon,
             SyntaxKind::BlankNodeLabel => tok == SyntaxKind::BlankNodeLabel,
             SyntaxKind::Decimal => tok == SyntaxKind::Decimal,
             SyntaxKind::Double => tok == SyntaxKind::Double,
             SyntaxKind::Integer => tok == SyntaxKind::Integer,
             SyntaxKind::Iriref => tok == SyntaxKind::Iriref,
-            SyntaxKind::Langtag => tok == SyntaxKind::Langtag,
+            SyntaxKind::LangDir => tok == SyntaxKind::LangDir,
             SyntaxKind::PnameLn => tok == SyntaxKind::PnameLn,
             SyntaxKind::PnameNs => tok == SyntaxKind::PnameNs,
             SyntaxKind::StringLiteralLongQuote => tok == SyntaxKind::StringLiteralLongQuote,
@@ -759,11 +1145,11 @@ mod definitions {
                 _ => 1isize,
             },
             (SyntaxKind::Rdfliteral, 2usize, _) => match terminal {
-                SyntaxKind::Langtag | SyntaxKind::Datatype => 0,
+                SyntaxKind::LangDir | SyntaxKind::Datatype => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Rdfliteral, 3usize, _) => match terminal {
-                SyntaxKind::Langtag => 0,
+                SyntaxKind::LangDir => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Rdfliteral, 4usize, _) => match terminal {
@@ -779,7 +1165,7 @@ mod definitions {
                 SyntaxKind::FalseLit => 2isize,
                 SyntaxKind::Integer => 2isize,
                 SyntaxKind::Iriref => 1isize,
-                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::LangDir => 2isize,
                 SyntaxKind::PnameLn => 1isize,
                 SyntaxKind::PnameNs => 1isize,
                 SyntaxKind::StringLiteralLongQuote => 2isize,
@@ -787,17 +1173,26 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 2isize,
                 SyntaxKind::StringLiteralSingleQuote => 2isize,
                 SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
                 SyntaxKind::BaseToken => 2isize,
                 SyntaxKind::ClClose => 2isize,
                 SyntaxKind::ClOpen => 2isize,
                 SyntaxKind::Colon => 2isize,
                 SyntaxKind::Comma => 2isize,
                 SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
                 SyntaxKind::SparqlBaseToken => 2isize,
                 SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
                 SyntaxKind::SqClose => 2isize,
                 SyntaxKind::SqOpen => 2isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
             (SyntaxKind::Rdfliteral, 6usize, _) => match terminal {
@@ -830,6 +1225,80 @@ mod definitions {
                 SyntaxKind::StringLiteralLongQuote => 0,
                 _ => 1isize,
             },
+            (SyntaxKind::VersionSpecifier, 1usize, _) => match terminal {
+                SyntaxKind::StringLiteralQuote | SyntaxKind::StringLiteralSingleQuote => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::VersionSpecifier, 2usize, _) => match terminal {
+                SyntaxKind::StringLiteralQuote => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::VersionSpecifier, 3usize, _) => match terminal {
+                SyntaxKind::StringLiteralSingleQuote => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Annotation, 2usize, _) => match terminal {
+                SyntaxKind::AnnotOpen | SyntaxKind::Tilde => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::Annotation, 3usize, _) => match terminal {
+                SyntaxKind::Tilde => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::Annotation, 4usize, _) => match terminal {
+                SyntaxKind::AnnotOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::AnnotationBlock, 1usize, _) => match terminal {
+                SyntaxKind::AnnotClose => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::AnnotationBlock, 2usize, _) => match terminal {
+                SyntaxKind::Alit
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::AnnotationBlock, 3usize, _) => match terminal {
+                SyntaxKind::Alit => 1isize,
+                SyntaxKind::Anon => 2isize,
+                SyntaxKind::BlankNodeLabel => 2isize,
+                SyntaxKind::Decimal => 2isize,
+                SyntaxKind::Double => 2isize,
+                SyntaxKind::FalseLit => 2isize,
+                SyntaxKind::Integer => 2isize,
+                SyntaxKind::Iriref => 1isize,
+                SyntaxKind::LangDir => 2isize,
+                SyntaxKind::PnameLn => 1isize,
+                SyntaxKind::PnameNs => 1isize,
+                SyntaxKind::StringLiteralLongQuote => 2isize,
+                SyntaxKind::StringLiteralLongSingleQuote => 2isize,
+                SyntaxKind::StringLiteralQuote => 2isize,
+                SyntaxKind::StringLiteralSingleQuote => 2isize,
+                SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::BaseToken => 2isize,
+                SyntaxKind::ClClose => 2isize,
+                SyntaxKind::ClOpen => 2isize,
+                SyntaxKind::Colon => 2isize,
+                SyntaxKind::Comma => 2isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
+                SyntaxKind::SparqlBaseToken => 2isize,
+                SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
+                SyntaxKind::SqClose => 2isize,
+                SyntaxKind::SqOpen => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
+                _ => 0,
+            },
             (SyntaxKind::Base, 1usize, _) => match terminal {
                 SyntaxKind::Stop => 0,
                 _ => 1isize,
@@ -842,7 +1311,7 @@ mod definitions {
                 SyntaxKind::Double => 2isize,
                 SyntaxKind::FalseLit => 2isize,
                 SyntaxKind::Integer => 2isize,
-                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::LangDir => 2isize,
                 SyntaxKind::PnameLn => 2isize,
                 SyntaxKind::PnameNs => 2isize,
                 SyntaxKind::StringLiteralLongQuote => 2isize,
@@ -850,6 +1319,8 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 2isize,
                 SyntaxKind::StringLiteralSingleQuote => 2isize,
                 SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
                 SyntaxKind::BaseToken => 2isize,
                 SyntaxKind::ClClose => 2isize,
                 SyntaxKind::ClOpen => 2isize,
@@ -857,11 +1328,18 @@ mod definitions {
                 SyntaxKind::Comma => 2isize,
                 SyntaxKind::Datatype => 2isize,
                 SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
                 SyntaxKind::SparqlBaseToken => 2isize,
                 SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
                 SyntaxKind::SqClose => 2isize,
                 SyntaxKind::SqOpen => 2isize,
                 SyntaxKind::Stop => 1isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
             (SyntaxKind::Base, 3usize, _) => match terminal {
@@ -873,7 +1351,7 @@ mod definitions {
                 SyntaxKind::FalseLit => 3isize,
                 SyntaxKind::Integer => 3isize,
                 SyntaxKind::Iriref => 1isize,
-                SyntaxKind::Langtag => 3isize,
+                SyntaxKind::LangDir => 3isize,
                 SyntaxKind::PnameLn => 3isize,
                 SyntaxKind::PnameNs => 3isize,
                 SyntaxKind::StringLiteralLongQuote => 3isize,
@@ -881,17 +1359,26 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 3isize,
                 SyntaxKind::StringLiteralSingleQuote => 3isize,
                 SyntaxKind::TrueLit => 3isize,
+                SyntaxKind::AnnotClose => 3isize,
+                SyntaxKind::AnnotOpen => 3isize,
                 SyntaxKind::ClClose => 3isize,
                 SyntaxKind::ClOpen => 3isize,
                 SyntaxKind::Colon => 3isize,
                 SyntaxKind::Comma => 3isize,
                 SyntaxKind::Datatype => 3isize,
                 SyntaxKind::PrefixToken => 3isize,
+                SyntaxKind::RtClose => 3isize,
+                SyntaxKind::RtOpen => 3isize,
                 SyntaxKind::SparqlBaseToken => 3isize,
                 SyntaxKind::SparqlPrefixToken => 3isize,
+                SyntaxKind::SparqlVersionToken => 3isize,
                 SyntaxKind::SqClose => 3isize,
                 SyntaxKind::SqOpen => 3isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 3isize,
+                SyntaxKind::TtClose => 3isize,
+                SyntaxKind::TtOpen => 3isize,
+                SyntaxKind::VersionToken => 3isize,
                 _ => 0,
             },
             (SyntaxKind::BlankNodePropertyList, 1usize, _) => match terminal {
@@ -938,7 +1425,9 @@ mod definitions {
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClClose
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Collection, 3usize, _) => match terminal {
@@ -957,7 +1446,9 @@ mod definitions {
                 | SyntaxKind::StringLiteralSingleQuote
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Collection, 4usize, _) => match terminal {
@@ -968,7 +1459,9 @@ mod definitions {
                 SyntaxKind::BaseToken
                 | SyntaxKind::PrefixToken
                 | SyntaxKind::SparqlBaseToken
-                | SyntaxKind::SparqlPrefixToken => 0,
+                | SyntaxKind::SparqlPrefixToken
+                | SyntaxKind::SparqlVersionToken
+                | SyntaxKind::VersionToken => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Directive, 2usize, _) => match terminal {
@@ -980,11 +1473,19 @@ mod definitions {
                 _ => 1isize,
             },
             (SyntaxKind::Directive, 4usize, _) => match terminal {
-                SyntaxKind::SparqlPrefixToken => 0,
+                SyntaxKind::VersionToken => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Directive, 5usize, _) => match terminal {
+                SyntaxKind::SparqlPrefixToken => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Directive, 6usize, _) => match terminal {
                 SyntaxKind::SparqlBaseToken => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Directive, 7usize, _) => match terminal {
+                SyntaxKind::SparqlVersionToken => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Iri, 1usize, _) => match terminal {
@@ -1042,7 +1543,9 @@ mod definitions {
                 | SyntaxKind::StringLiteralSingleQuote
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Object, 2usize, _) => match terminal {
@@ -1073,7 +1576,15 @@ mod definitions {
                 | SyntaxKind::TrueLit => 0,
                 _ => 1isize,
             },
-            (SyntaxKind::ObjectList, 2usize, _) => match terminal {
+            (SyntaxKind::Object, 7usize, _) => match terminal {
+                SyntaxKind::TtOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::Object, 8usize, _) => match terminal {
+                SyntaxKind::RtOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::ObjectList, 3usize, _) => match terminal {
                 SyntaxKind::Anon
                 | SyntaxKind::BlankNodeLabel
                 | SyntaxKind::Decimal
@@ -1089,10 +1600,12 @@ mod definitions {
                 | SyntaxKind::StringLiteralSingleQuote
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
-            (SyntaxKind::ObjectList, 3usize, _) => match terminal {
+            (SyntaxKind::ObjectList, 4usize, _) => match terminal {
                 SyntaxKind::Alit => 2isize,
                 SyntaxKind::Anon => 1isize,
                 SyntaxKind::BlankNodeLabel => 1isize,
@@ -1101,7 +1614,7 @@ mod definitions {
                 SyntaxKind::FalseLit => 1isize,
                 SyntaxKind::Integer => 1isize,
                 SyntaxKind::Iriref => 1isize,
-                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::LangDir => 2isize,
                 SyntaxKind::PnameLn => 1isize,
                 SyntaxKind::PnameNs => 1isize,
                 SyntaxKind::StringLiteralLongQuote => 1isize,
@@ -1109,20 +1622,29 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 1isize,
                 SyntaxKind::StringLiteralSingleQuote => 1isize,
                 SyntaxKind::TrueLit => 1isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
                 SyntaxKind::BaseToken => 2isize,
                 SyntaxKind::ClClose => 2isize,
                 SyntaxKind::ClOpen => 1isize,
                 SyntaxKind::Colon => 2isize,
                 SyntaxKind::Datatype => 2isize,
                 SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 1isize,
                 SyntaxKind::SparqlBaseToken => 2isize,
                 SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
                 SyntaxKind::SqClose => 2isize,
                 SyntaxKind::SqOpen => 1isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 1isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
-            (SyntaxKind::ObjectList, 4usize, _) => match terminal {
+            (SyntaxKind::ObjectList, 6usize, _) => match terminal {
                 SyntaxKind::Anon
                 | SyntaxKind::BlankNodeLabel
                 | SyntaxKind::Decimal
@@ -1138,7 +1660,9 @@ mod definitions {
                 | SyntaxKind::StringLiteralSingleQuote
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Predicate, 1usize, _) => match terminal {
@@ -1161,7 +1685,9 @@ mod definitions {
                 | SyntaxKind::StringLiteralSingleQuote
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
             (SyntaxKind::PredicateObjectList, 4usize, _) => match terminal {
@@ -1191,7 +1717,9 @@ mod definitions {
                 | SyntaxKind::StringLiteralSingleQuote
                 | SyntaxKind::TrueLit
                 | SyntaxKind::ClOpen
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::RtOpen
+                | SyntaxKind::SqOpen
+                | SyntaxKind::TtOpen => 0,
                 _ => 1isize,
             },
             (SyntaxKind::PredicateObjectList, 7usize, _) => match terminal {
@@ -1213,7 +1741,7 @@ mod definitions {
                 SyntaxKind::Double => 2isize,
                 SyntaxKind::FalseLit => 2isize,
                 SyntaxKind::Integer => 2isize,
-                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::LangDir => 2isize,
                 SyntaxKind::PnameLn => 2isize,
                 SyntaxKind::PnameNs => 2isize,
                 SyntaxKind::StringLiteralLongQuote => 2isize,
@@ -1221,6 +1749,8 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 2isize,
                 SyntaxKind::StringLiteralSingleQuote => 2isize,
                 SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
                 SyntaxKind::BaseToken => 2isize,
                 SyntaxKind::ClClose => 2isize,
                 SyntaxKind::ClOpen => 2isize,
@@ -1228,11 +1758,18 @@ mod definitions {
                 SyntaxKind::Comma => 2isize,
                 SyntaxKind::Datatype => 2isize,
                 SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
                 SyntaxKind::SparqlBaseToken => 2isize,
                 SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
                 SyntaxKind::SqClose => 2isize,
                 SyntaxKind::SqOpen => 2isize,
                 SyntaxKind::Stop => 1isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
             (SyntaxKind::PrefixId, 3usize, _) => match terminal {
@@ -1244,13 +1781,15 @@ mod definitions {
                 SyntaxKind::FalseLit => 3isize,
                 SyntaxKind::Integer => 3isize,
                 SyntaxKind::Iriref => 1isize,
-                SyntaxKind::Langtag => 3isize,
+                SyntaxKind::LangDir => 3isize,
                 SyntaxKind::PnameLn => 3isize,
                 SyntaxKind::StringLiteralLongQuote => 3isize,
                 SyntaxKind::StringLiteralLongSingleQuote => 3isize,
                 SyntaxKind::StringLiteralQuote => 3isize,
                 SyntaxKind::StringLiteralSingleQuote => 3isize,
                 SyntaxKind::TrueLit => 3isize,
+                SyntaxKind::AnnotClose => 3isize,
+                SyntaxKind::AnnotOpen => 3isize,
                 SyntaxKind::BaseToken => 3isize,
                 SyntaxKind::ClClose => 3isize,
                 SyntaxKind::ClOpen => 3isize,
@@ -1258,11 +1797,18 @@ mod definitions {
                 SyntaxKind::Comma => 3isize,
                 SyntaxKind::Datatype => 3isize,
                 SyntaxKind::PrefixToken => 3isize,
+                SyntaxKind::RtClose => 3isize,
+                SyntaxKind::RtOpen => 3isize,
                 SyntaxKind::SparqlBaseToken => 3isize,
                 SyntaxKind::SparqlPrefixToken => 3isize,
+                SyntaxKind::SparqlVersionToken => 3isize,
                 SyntaxKind::SqClose => 3isize,
                 SyntaxKind::SqOpen => 3isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 3isize,
+                SyntaxKind::TtClose => 3isize,
+                SyntaxKind::TtOpen => 3isize,
+                SyntaxKind::VersionToken => 3isize,
                 _ => 0,
             },
             (SyntaxKind::PrefixId, 4usize, _) => match terminal {
@@ -1274,7 +1820,7 @@ mod definitions {
                 SyntaxKind::FalseLit => 4isize,
                 SyntaxKind::Integer => 4isize,
                 SyntaxKind::Iriref => 2isize,
-                SyntaxKind::Langtag => 4isize,
+                SyntaxKind::LangDir => 4isize,
                 SyntaxKind::PnameLn => 4isize,
                 SyntaxKind::PnameNs => 1isize,
                 SyntaxKind::StringLiteralLongQuote => 4isize,
@@ -1282,18 +1828,201 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 4isize,
                 SyntaxKind::StringLiteralSingleQuote => 4isize,
                 SyntaxKind::TrueLit => 4isize,
+                SyntaxKind::AnnotClose => 4isize,
+                SyntaxKind::AnnotOpen => 4isize,
                 SyntaxKind::BaseToken => 4isize,
                 SyntaxKind::ClClose => 4isize,
                 SyntaxKind::ClOpen => 4isize,
                 SyntaxKind::Colon => 4isize,
                 SyntaxKind::Comma => 4isize,
                 SyntaxKind::Datatype => 4isize,
+                SyntaxKind::RtClose => 4isize,
+                SyntaxKind::RtOpen => 4isize,
                 SyntaxKind::SparqlBaseToken => 4isize,
                 SyntaxKind::SparqlPrefixToken => 4isize,
+                SyntaxKind::SparqlVersionToken => 4isize,
                 SyntaxKind::SqClose => 4isize,
                 SyntaxKind::SqOpen => 4isize,
                 SyntaxKind::Stop => 3isize,
+                SyntaxKind::Tilde => 4isize,
+                SyntaxKind::TtClose => 4isize,
+                SyntaxKind::TtOpen => 4isize,
+                SyntaxKind::VersionToken => 4isize,
                 _ => 0,
+            },
+            (SyntaxKind::ReifiedTriple, 1usize, _) => match terminal {
+                SyntaxKind::RtClose => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::ReifiedTriple, 2usize, _) => match terminal {
+                SyntaxKind::RtClose | SyntaxKind::Tilde => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::ReifiedTriple, 3usize, _) => match terminal {
+                SyntaxKind::Tilde => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::ReifiedTriple, 4usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Decimal
+                | SyntaxKind::Double
+                | SyntaxKind::FalseLit
+                | SyntaxKind::Integer
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs
+                | SyntaxKind::StringLiteralLongQuote
+                | SyntaxKind::StringLiteralLongSingleQuote
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::StringLiteralSingleQuote
+                | SyntaxKind::TrueLit
+                | SyntaxKind::RtOpen
+                | SyntaxKind::TtOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::ReifiedTriple, 5usize, _) => match terminal {
+                SyntaxKind::Alit
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::ReifiedTriple, 6usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs
+                | SyntaxKind::RtOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::ReifiedTriple, 7usize, _) => match terminal {
+                SyntaxKind::Alit => 2isize,
+                SyntaxKind::Anon => 1isize,
+                SyntaxKind::BlankNodeLabel => 1isize,
+                SyntaxKind::Decimal => 2isize,
+                SyntaxKind::Double => 2isize,
+                SyntaxKind::FalseLit => 2isize,
+                SyntaxKind::Integer => 2isize,
+                SyntaxKind::Iriref => 1isize,
+                SyntaxKind::LangDir => 2isize,
+                SyntaxKind::PnameLn => 1isize,
+                SyntaxKind::PnameNs => 1isize,
+                SyntaxKind::StringLiteralLongQuote => 2isize,
+                SyntaxKind::StringLiteralLongSingleQuote => 2isize,
+                SyntaxKind::StringLiteralQuote => 2isize,
+                SyntaxKind::StringLiteralSingleQuote => 2isize,
+                SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
+                SyntaxKind::BaseToken => 2isize,
+                SyntaxKind::ClClose => 2isize,
+                SyntaxKind::ClOpen => 2isize,
+                SyntaxKind::Colon => 2isize,
+                SyntaxKind::Comma => 2isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::SparqlBaseToken => 2isize,
+                SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
+                SyntaxKind::SqClose => 2isize,
+                SyntaxKind::SqOpen => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
+                _ => 0,
+            },
+            (SyntaxKind::Reifier, 2usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Reifier, 3usize, _) => match terminal {
+                SyntaxKind::Iriref | SyntaxKind::PnameLn | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Reifier, 4usize, _) => match terminal {
+                SyntaxKind::Anon | SyntaxKind::BlankNodeLabel => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Reifier, 5usize, _) => match terminal {
+                SyntaxKind::Tilde => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtObject, 1usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Decimal
+                | SyntaxKind::Double
+                | SyntaxKind::FalseLit
+                | SyntaxKind::Integer
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs
+                | SyntaxKind::StringLiteralLongQuote
+                | SyntaxKind::StringLiteralLongSingleQuote
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::StringLiteralSingleQuote
+                | SyntaxKind::TrueLit
+                | SyntaxKind::RtOpen
+                | SyntaxKind::TtOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtObject, 2usize, _) => match terminal {
+                SyntaxKind::Iriref | SyntaxKind::PnameLn | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtObject, 3usize, _) => match terminal {
+                SyntaxKind::Anon | SyntaxKind::BlankNodeLabel => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtObject, 4usize, _) => match terminal {
+                SyntaxKind::Decimal
+                | SyntaxKind::Double
+                | SyntaxKind::FalseLit
+                | SyntaxKind::Integer
+                | SyntaxKind::StringLiteralLongQuote
+                | SyntaxKind::StringLiteralLongSingleQuote
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::StringLiteralSingleQuote
+                | SyntaxKind::TrueLit => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtObject, 5usize, _) => match terminal {
+                SyntaxKind::TtOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::RtObject, 6usize, _) => match terminal {
+                SyntaxKind::RtOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::RtSubject, 1usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs
+                | SyntaxKind::RtOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtSubject, 2usize, _) => match terminal {
+                SyntaxKind::Iriref | SyntaxKind::PnameLn | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtSubject, 3usize, _) => match terminal {
+                SyntaxKind::Anon | SyntaxKind::BlankNodeLabel => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::RtSubject, 4usize, _) => match terminal {
+                SyntaxKind::RtOpen => 0,
+                _ => 4isize,
             },
             (SyntaxKind::SparqlBase, 1usize, _) => match terminal {
                 SyntaxKind::Iriref => 0,
@@ -1308,7 +2037,7 @@ mod definitions {
                 SyntaxKind::FalseLit => 2isize,
                 SyntaxKind::Integer => 2isize,
                 SyntaxKind::Iriref => 1isize,
-                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::LangDir => 2isize,
                 SyntaxKind::PnameLn => 2isize,
                 SyntaxKind::PnameNs => 2isize,
                 SyntaxKind::StringLiteralLongQuote => 2isize,
@@ -1316,6 +2045,8 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 2isize,
                 SyntaxKind::StringLiteralSingleQuote => 2isize,
                 SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
                 SyntaxKind::BaseToken => 2isize,
                 SyntaxKind::ClClose => 2isize,
                 SyntaxKind::ClOpen => 2isize,
@@ -1323,10 +2054,17 @@ mod definitions {
                 SyntaxKind::Comma => 2isize,
                 SyntaxKind::Datatype => 2isize,
                 SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
                 SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
                 SyntaxKind::SqClose => 2isize,
                 SyntaxKind::SqOpen => 2isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
             (SyntaxKind::SparqlPrefix, 1usize, _) => match terminal {
@@ -1342,13 +2080,15 @@ mod definitions {
                 SyntaxKind::FalseLit => 2isize,
                 SyntaxKind::Integer => 2isize,
                 SyntaxKind::Iriref => 1isize,
-                SyntaxKind::Langtag => 2isize,
+                SyntaxKind::LangDir => 2isize,
                 SyntaxKind::PnameLn => 2isize,
                 SyntaxKind::StringLiteralLongQuote => 2isize,
                 SyntaxKind::StringLiteralLongSingleQuote => 2isize,
                 SyntaxKind::StringLiteralQuote => 2isize,
                 SyntaxKind::StringLiteralSingleQuote => 2isize,
                 SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
                 SyntaxKind::BaseToken => 2isize,
                 SyntaxKind::ClClose => 2isize,
                 SyntaxKind::ClOpen => 2isize,
@@ -1356,11 +2096,18 @@ mod definitions {
                 SyntaxKind::Comma => 2isize,
                 SyntaxKind::Datatype => 2isize,
                 SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
                 SyntaxKind::SparqlBaseToken => 2isize,
                 SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
                 SyntaxKind::SqClose => 2isize,
                 SyntaxKind::SqOpen => 2isize,
                 SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
             (SyntaxKind::SparqlPrefix, 3usize, _) => match terminal {
@@ -1372,7 +2119,7 @@ mod definitions {
                 SyntaxKind::FalseLit => 3isize,
                 SyntaxKind::Integer => 3isize,
                 SyntaxKind::Iriref => 2isize,
-                SyntaxKind::Langtag => 3isize,
+                SyntaxKind::LangDir => 3isize,
                 SyntaxKind::PnameLn => 3isize,
                 SyntaxKind::PnameNs => 1isize,
                 SyntaxKind::StringLiteralLongQuote => 3isize,
@@ -1380,6 +2127,8 @@ mod definitions {
                 SyntaxKind::StringLiteralQuote => 3isize,
                 SyntaxKind::StringLiteralSingleQuote => 3isize,
                 SyntaxKind::TrueLit => 3isize,
+                SyntaxKind::AnnotClose => 3isize,
+                SyntaxKind::AnnotOpen => 3isize,
                 SyntaxKind::BaseToken => 3isize,
                 SyntaxKind::ClClose => 3isize,
                 SyntaxKind::ClOpen => 3isize,
@@ -1387,10 +2136,60 @@ mod definitions {
                 SyntaxKind::Comma => 3isize,
                 SyntaxKind::Datatype => 3isize,
                 SyntaxKind::PrefixToken => 3isize,
+                SyntaxKind::RtClose => 3isize,
+                SyntaxKind::RtOpen => 3isize,
                 SyntaxKind::SparqlBaseToken => 3isize,
+                SyntaxKind::SparqlVersionToken => 3isize,
                 SyntaxKind::SqClose => 3isize,
                 SyntaxKind::SqOpen => 3isize,
                 SyntaxKind::Stop => 3isize,
+                SyntaxKind::Tilde => 3isize,
+                SyntaxKind::TtClose => 3isize,
+                SyntaxKind::TtOpen => 3isize,
+                SyntaxKind::VersionToken => 3isize,
+                _ => 0,
+            },
+            (SyntaxKind::SparqlVersion, 1usize, _) => match terminal {
+                SyntaxKind::StringLiteralQuote | SyntaxKind::StringLiteralSingleQuote => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::SparqlVersion, 2usize, _) => match terminal {
+                SyntaxKind::Alit => 2isize,
+                SyntaxKind::Anon => 2isize,
+                SyntaxKind::BlankNodeLabel => 2isize,
+                SyntaxKind::Decimal => 2isize,
+                SyntaxKind::Double => 2isize,
+                SyntaxKind::FalseLit => 2isize,
+                SyntaxKind::Integer => 2isize,
+                SyntaxKind::Iriref => 2isize,
+                SyntaxKind::LangDir => 2isize,
+                SyntaxKind::PnameLn => 2isize,
+                SyntaxKind::PnameNs => 2isize,
+                SyntaxKind::StringLiteralLongQuote => 2isize,
+                SyntaxKind::StringLiteralLongSingleQuote => 2isize,
+                SyntaxKind::StringLiteralQuote => 1isize,
+                SyntaxKind::StringLiteralSingleQuote => 1isize,
+                SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
+                SyntaxKind::BaseToken => 2isize,
+                SyntaxKind::ClClose => 2isize,
+                SyntaxKind::ClOpen => 2isize,
+                SyntaxKind::Colon => 2isize,
+                SyntaxKind::Comma => 2isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
+                SyntaxKind::SparqlBaseToken => 2isize,
+                SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SqClose => 2isize,
+                SyntaxKind::SqOpen => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                SyntaxKind::VersionToken => 2isize,
                 _ => 0,
             },
             (SyntaxKind::Statement, 1usize, _) => match terminal {
@@ -1402,16 +2201,21 @@ mod definitions {
                 | SyntaxKind::BaseToken
                 | SyntaxKind::ClOpen
                 | SyntaxKind::PrefixToken
+                | SyntaxKind::RtOpen
                 | SyntaxKind::SparqlBaseToken
                 | SyntaxKind::SparqlPrefixToken
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::SparqlVersionToken
+                | SyntaxKind::SqOpen
+                | SyntaxKind::VersionToken => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Statement, 2usize, _) => match terminal {
                 SyntaxKind::BaseToken
                 | SyntaxKind::PrefixToken
                 | SyntaxKind::SparqlBaseToken
-                | SyntaxKind::SparqlPrefixToken => 0,
+                | SyntaxKind::SparqlPrefixToken
+                | SyntaxKind::SparqlVersionToken
+                | SyntaxKind::VersionToken => 0,
                 _ => 21isize,
             },
             (SyntaxKind::Statement, 3usize, _) => match terminal {
@@ -1425,6 +2229,7 @@ mod definitions {
                 | SyntaxKind::PnameLn
                 | SyntaxKind::PnameNs
                 | SyntaxKind::ClOpen
+                | SyntaxKind::RtOpen
                 | SyntaxKind::SqOpen => 0,
                 _ => 1isize,
             },
@@ -1449,6 +2254,82 @@ mod definitions {
                 SyntaxKind::ClOpen => 0,
                 _ => 4isize,
             },
+            (SyntaxKind::TripleTerm, 1usize, _) => match terminal {
+                SyntaxKind::TtClose => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 2usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Decimal
+                | SyntaxKind::Double
+                | SyntaxKind::FalseLit
+                | SyntaxKind::Integer
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs
+                | SyntaxKind::StringLiteralLongQuote
+                | SyntaxKind::StringLiteralLongSingleQuote
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::StringLiteralSingleQuote
+                | SyntaxKind::TrueLit
+                | SyntaxKind::TtOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 3usize, _) => match terminal {
+                SyntaxKind::Alit
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 4usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TripleTerm, 5usize, _) => match terminal {
+                SyntaxKind::Alit => 2isize,
+                SyntaxKind::Anon => 1isize,
+                SyntaxKind::BlankNodeLabel => 1isize,
+                SyntaxKind::Decimal => 2isize,
+                SyntaxKind::Double => 2isize,
+                SyntaxKind::FalseLit => 2isize,
+                SyntaxKind::Integer => 2isize,
+                SyntaxKind::Iriref => 1isize,
+                SyntaxKind::LangDir => 2isize,
+                SyntaxKind::PnameLn => 1isize,
+                SyntaxKind::PnameNs => 1isize,
+                SyntaxKind::StringLiteralLongQuote => 2isize,
+                SyntaxKind::StringLiteralLongSingleQuote => 2isize,
+                SyntaxKind::StringLiteralQuote => 2isize,
+                SyntaxKind::StringLiteralSingleQuote => 2isize,
+                SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
+                SyntaxKind::BaseToken => 2isize,
+                SyntaxKind::ClClose => 2isize,
+                SyntaxKind::ClOpen => 2isize,
+                SyntaxKind::Colon => 2isize,
+                SyntaxKind::Comma => 2isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
+                SyntaxKind::SparqlBaseToken => 2isize,
+                SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
+                SyntaxKind::SqClose => 2isize,
+                SyntaxKind::SqOpen => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::VersionToken => 2isize,
+                _ => 0,
+            },
             (SyntaxKind::Triples, 1usize, _) => match terminal {
                 SyntaxKind::Anon
                 | SyntaxKind::BlankNodeLabel
@@ -1456,6 +2337,7 @@ mod definitions {
                 | SyntaxKind::PnameLn
                 | SyntaxKind::PnameNs
                 | SyntaxKind::ClOpen
+                | SyntaxKind::RtOpen
                 | SyntaxKind::SqOpen => 0,
                 _ => 1isize,
             },
@@ -1467,23 +2349,89 @@ mod definitions {
                 _ => 1isize,
             },
             (SyntaxKind::Triples, 4usize, _) => match terminal {
-                SyntaxKind::SqOpen => 0,
+                SyntaxKind::RtOpen | SyntaxKind::SqOpen => 0,
                 _ => 4isize,
             },
             (SyntaxKind::Triples, 5usize, _) => match terminal {
+                SyntaxKind::SqOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::Triples, 6usize, _) => match terminal {
+                SyntaxKind::RtOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::Triples, 7usize, _) => match terminal {
                 SyntaxKind::Alit
                 | SyntaxKind::Iriref
                 | SyntaxKind::PnameLn
                 | SyntaxKind::PnameNs => 0,
                 _ => 1isize,
             },
-            (SyntaxKind::Triples, 6usize, _) => match terminal {
+            (SyntaxKind::Triples, 8usize, _) => match terminal {
                 SyntaxKind::Anon
                 | SyntaxKind::BlankNodeLabel
                 | SyntaxKind::Iriref
                 | SyntaxKind::PnameLn
                 | SyntaxKind::PnameNs
                 | SyntaxKind::ClOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtObject, 1usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Decimal
+                | SyntaxKind::Double
+                | SyntaxKind::FalseLit
+                | SyntaxKind::Integer
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs
+                | SyntaxKind::StringLiteralLongQuote
+                | SyntaxKind::StringLiteralLongSingleQuote
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::StringLiteralSingleQuote
+                | SyntaxKind::TrueLit
+                | SyntaxKind::TtOpen => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtObject, 2usize, _) => match terminal {
+                SyntaxKind::Iriref | SyntaxKind::PnameLn | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtObject, 3usize, _) => match terminal {
+                SyntaxKind::Anon | SyntaxKind::BlankNodeLabel => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtObject, 4usize, _) => match terminal {
+                SyntaxKind::Decimal
+                | SyntaxKind::Double
+                | SyntaxKind::FalseLit
+                | SyntaxKind::Integer
+                | SyntaxKind::StringLiteralLongQuote
+                | SyntaxKind::StringLiteralLongSingleQuote
+                | SyntaxKind::StringLiteralQuote
+                | SyntaxKind::StringLiteralSingleQuote
+                | SyntaxKind::TrueLit => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtObject, 5usize, _) => match terminal {
+                SyntaxKind::TtOpen => 0,
+                _ => 4isize,
+            },
+            (SyntaxKind::TtSubject, 1usize, _) => match terminal {
+                SyntaxKind::Anon
+                | SyntaxKind::BlankNodeLabel
+                | SyntaxKind::Iriref
+                | SyntaxKind::PnameLn
+                | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtSubject, 2usize, _) => match terminal {
+                SyntaxKind::Iriref | SyntaxKind::PnameLn | SyntaxKind::PnameNs => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::TtSubject, 3usize, _) => match terminal {
+                SyntaxKind::Anon | SyntaxKind::BlankNodeLabel => 0,
                 _ => 1isize,
             },
             (SyntaxKind::TurtleDoc, 2usize, _) => match terminal {
@@ -1495,9 +2443,12 @@ mod definitions {
                 | SyntaxKind::BaseToken
                 | SyntaxKind::ClOpen
                 | SyntaxKind::PrefixToken
+                | SyntaxKind::RtOpen
                 | SyntaxKind::SparqlBaseToken
                 | SyntaxKind::SparqlPrefixToken
-                | SyntaxKind::SqOpen => 0,
+                | SyntaxKind::SparqlVersionToken
+                | SyntaxKind::SqOpen
+                | SyntaxKind::VersionToken => 0,
                 _ => 1isize,
             },
             (SyntaxKind::Verb, 1usize, _) => match terminal {
@@ -1514,6 +2465,53 @@ mod definitions {
             (SyntaxKind::Verb, 3usize, _) => match terminal {
                 SyntaxKind::Alit => 0,
                 _ => 1isize,
+            },
+            (SyntaxKind::Version, 1usize, _) => match terminal {
+                SyntaxKind::Stop => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Version, 2usize, _) => match terminal {
+                SyntaxKind::StringLiteralQuote | SyntaxKind::StringLiteralSingleQuote => 0,
+                _ => 1isize,
+            },
+            (SyntaxKind::Version, 3usize, _) => match terminal {
+                SyntaxKind::Alit => 2isize,
+                SyntaxKind::Anon => 2isize,
+                SyntaxKind::BlankNodeLabel => 2isize,
+                SyntaxKind::Decimal => 2isize,
+                SyntaxKind::Double => 2isize,
+                SyntaxKind::FalseLit => 2isize,
+                SyntaxKind::Integer => 2isize,
+                SyntaxKind::Iriref => 2isize,
+                SyntaxKind::LangDir => 2isize,
+                SyntaxKind::PnameLn => 2isize,
+                SyntaxKind::PnameNs => 2isize,
+                SyntaxKind::StringLiteralLongQuote => 2isize,
+                SyntaxKind::StringLiteralLongSingleQuote => 2isize,
+                SyntaxKind::StringLiteralQuote => 1isize,
+                SyntaxKind::StringLiteralSingleQuote => 1isize,
+                SyntaxKind::TrueLit => 2isize,
+                SyntaxKind::AnnotClose => 2isize,
+                SyntaxKind::AnnotOpen => 2isize,
+                SyntaxKind::BaseToken => 2isize,
+                SyntaxKind::ClClose => 2isize,
+                SyntaxKind::ClOpen => 2isize,
+                SyntaxKind::Colon => 2isize,
+                SyntaxKind::Comma => 2isize,
+                SyntaxKind::Datatype => 2isize,
+                SyntaxKind::PrefixToken => 2isize,
+                SyntaxKind::RtClose => 2isize,
+                SyntaxKind::RtOpen => 2isize,
+                SyntaxKind::SparqlBaseToken => 2isize,
+                SyntaxKind::SparqlPrefixToken => 2isize,
+                SyntaxKind::SparqlVersionToken => 2isize,
+                SyntaxKind::SqClose => 2isize,
+                SyntaxKind::SqOpen => 2isize,
+                SyntaxKind::Stop => 2isize,
+                SyntaxKind::Tilde => 2isize,
+                SyntaxKind::TtClose => 2isize,
+                SyntaxKind::TtOpen => 2isize,
+                _ => 0,
             },
             _ => 0,
         }
@@ -1633,6 +2631,14 @@ mod definitions {
                         kind: self.kind,
                         state: 5usize,
                     }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 6usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 7usize,
+                    }));
                 }
                 (SyntaxKind::Directive, 2usize) => {
                     state.add_element_checked(
@@ -1670,13 +2676,27 @@ mod definitions {
                                 state: 0usize,
                             })
                             .push(Rule {
+                                kind: SyntaxKind::Version,
+                                state: 3usize,
+                            }),
+                        SyntaxKind::Version,
+                    );
+                }
+                (SyntaxKind::Directive, 5usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
                                 kind: SyntaxKind::SparqlPrefix,
                                 state: 3usize,
                             }),
                         SyntaxKind::SparqlPrefix,
                     );
                 }
-                (SyntaxKind::Directive, 5usize) => {
+                (SyntaxKind::Directive, 6usize) => {
                     state.add_element_checked(
                         element
                             .pop_push(Rule {
@@ -1688,6 +2708,20 @@ mod definitions {
                                 state: 2usize,
                             }),
                         SyntaxKind::SparqlBase,
+                    );
+                }
+                (SyntaxKind::Directive, 7usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::SparqlVersion,
+                                state: 2usize,
+                            }),
+                        SyntaxKind::SparqlVersion,
                     );
                 }
                 (SyntaxKind::PrefixId, 0usize) => {
@@ -1791,6 +2825,51 @@ mod definitions {
                         }));
                     }
                 }
+                (SyntaxKind::Version, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::Version, 1usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::Stop);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::Version, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::VersionSpecifier,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::VersionSpecifier,
+                    );
+                }
+                (SyntaxKind::Version, 3usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::VersionToken);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 2usize,
+                        }));
+                    }
+                }
                 (SyntaxKind::SparqlBase, 0usize) => {
                     if let Some(parent) = element.pop() {
                         state.add_element(parent);
@@ -1868,6 +2947,88 @@ mod definitions {
                         }));
                     }
                 }
+                (SyntaxKind::SparqlVersion, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::SparqlVersion, 1usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::VersionSpecifier,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::VersionSpecifier,
+                    );
+                }
+                (SyntaxKind::SparqlVersion, 2usize) => {
+                    let (matched, fb) =
+                        state.expect_as_inline(element, SyntaxKind::SparqlVersionToken);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 1usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 1usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::VersionSpecifier, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::VersionSpecifier, 1usize) => {
+                    state.add_element_checked(
+                        element.pop_push(Rule {
+                            kind: self.kind,
+                            state: 2usize,
+                        }),
+                        SyntaxKind::StringLiteralQuote,
+                    );
+                    state.add_element_checked(
+                        element.pop_push(Rule {
+                            kind: self.kind,
+                            state: 3usize,
+                        }),
+                        SyntaxKind::StringLiteralSingleQuote,
+                    );
+                }
+                (SyntaxKind::VersionSpecifier, 2usize) => {
+                    let (matched, fb) =
+                        state.expect_as_inline(element, SyntaxKind::StringLiteralQuote);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::VersionSpecifier, 3usize) => {
+                    let (matched, fb) =
+                        state.expect_as_inline(element, SyntaxKind::StringLiteralSingleQuote);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
                 (SyntaxKind::Triples, 0usize) => {
                     if let Some(parent) = element.pop() {
                         state.add_element(parent);
@@ -1880,7 +3041,7 @@ mod definitions {
                     }));
                     state.add_element(element.pop_push(Rule {
                         kind: self.kind,
-                        state: 6usize,
+                        state: 8usize,
                     }));
                 }
                 (SyntaxKind::Triples, 2usize) => {
@@ -1908,6 +3069,16 @@ mod definitions {
                     );
                 }
                 (SyntaxKind::Triples, 4usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 5usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 6usize,
+                    }));
+                }
+                (SyntaxKind::Triples, 5usize) => {
                     state.add_element_checked(
                         element
                             .pop_push(Rule {
@@ -1921,18 +3092,32 @@ mod definitions {
                         SyntaxKind::BlankNodePropertyList,
                     );
                 }
-                (SyntaxKind::Triples, 5usize) => {
-                    state.add_element(element.pop_push(Rule {
-                        kind: self.kind,
-                        state: 3usize,
-                    }));
-                }
                 (SyntaxKind::Triples, 6usize) => {
                     state.add_element_checked(
                         element
                             .pop_push(Rule {
                                 kind: self.kind,
-                                state: 5usize,
+                                state: 2usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::ReifiedTriple,
+                                state: 7usize,
+                            }),
+                        SyntaxKind::ReifiedTriple,
+                    );
+                }
+                (SyntaxKind::Triples, 7usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                }
+                (SyntaxKind::Triples, 8usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 7usize,
                             })
                             .push(Rule {
                                 kind: SyntaxKind::Subject,
@@ -1975,7 +3160,7 @@ mod definitions {
                             })
                             .push(Rule {
                                 kind: SyntaxKind::ObjectList,
-                                state: 4usize,
+                                state: 6usize,
                             }),
                         SyntaxKind::ObjectList,
                     );
@@ -2035,7 +3220,7 @@ mod definitions {
                 (SyntaxKind::ObjectList, 1usize) => {
                     state.add_element(element.pop_push(Rule {
                         kind: self.kind,
-                        state: 3usize,
+                        state: 4usize,
                     }));
                     state.add_element(element.pop_push(Rule {
                         kind: self.kind,
@@ -2050,30 +3235,58 @@ mod definitions {
                                 state: 1usize,
                             })
                             .push(Rule {
+                                kind: SyntaxKind::Annotation,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Annotation,
+                    );
+                }
+                (SyntaxKind::ObjectList, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 2usize,
+                            })
+                            .push(Rule {
                                 kind: SyntaxKind::Object,
                                 state: 1usize,
                             }),
                         SyntaxKind::Object,
                     );
                 }
-                (SyntaxKind::ObjectList, 3usize) => {
+                (SyntaxKind::ObjectList, 4usize) => {
                     let (matched, fb) = state.expect_as_inline(element, SyntaxKind::Comma);
                     state.add_element(matched.pop_push(Rule {
                         kind: self.kind,
-                        state: 2usize,
+                        state: 3usize,
                     }));
                     if let Some(fb) = fb {
                         state.add_element(fb.pop_push(Rule {
                             kind: self.kind,
-                            state: 2usize,
+                            state: 3usize,
                         }));
                     }
                 }
-                (SyntaxKind::ObjectList, 4usize) => {
+                (SyntaxKind::ObjectList, 5usize) => {
                     state.add_element(element.pop_push(Rule {
                         kind: self.kind,
                         state: 2usize,
                     }));
+                }
+                (SyntaxKind::ObjectList, 6usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 5usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Object,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Object,
+                    );
                 }
                 (SyntaxKind::Verb, 0usize) => {
                     if let Some(parent) = element.pop() {
@@ -2226,6 +3439,14 @@ mod definitions {
                         kind: self.kind,
                         state: 6usize,
                     }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 7usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 8usize,
+                    }));
                 }
                 (SyntaxKind::Object, 2usize) => {
                     state.add_element_checked(
@@ -2295,6 +3516,34 @@ mod definitions {
                                 state: 1usize,
                             }),
                         SyntaxKind::Literal,
+                    );
+                }
+                (SyntaxKind::Object, 7usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::TripleTerm,
+                                state: 5usize,
+                            }),
+                        SyntaxKind::TripleTerm,
+                    );
+                }
+                (SyntaxKind::Object, 8usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::ReifiedTriple,
+                                state: 7usize,
+                            }),
+                        SyntaxKind::ReifiedTriple,
                     );
                 }
                 (SyntaxKind::Literal, 0usize) => {
@@ -2556,7 +3805,7 @@ mod definitions {
                             kind: self.kind,
                             state: 3usize,
                         }),
-                        SyntaxKind::Langtag,
+                        SyntaxKind::LangDir,
                     );
                     state.add_element(element.pop_push(Rule {
                         kind: self.kind,
@@ -2564,7 +3813,7 @@ mod definitions {
                     }));
                 }
                 (SyntaxKind::Rdfliteral, 3usize) => {
-                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::Langtag);
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::LangDir);
                     state.add_element(matched.pop_push(Rule {
                         kind: self.kind,
                         state: 0usize,
@@ -2894,6 +4143,620 @@ mod definitions {
                         }));
                     }
                 }
+                (SyntaxKind::Reifier, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::Reifier, 1usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                }
+                (SyntaxKind::Reifier, 2usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                }
+                (SyntaxKind::Reifier, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Iri,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Iri,
+                    );
+                }
+                (SyntaxKind::Reifier, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::BlankNode,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::BlankNode,
+                    );
+                }
+                (SyntaxKind::Reifier, 5usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::Tilde);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 1usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 1usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::ReifiedTriple, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::ReifiedTriple, 1usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::RtClose);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::ReifiedTriple, 2usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 1usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                }
+                (SyntaxKind::ReifiedTriple, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Reifier,
+                                state: 5usize,
+                            }),
+                        SyntaxKind::Reifier,
+                    );
+                }
+                (SyntaxKind::ReifiedTriple, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 2usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::RtObject,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::RtObject,
+                    );
+                }
+                (SyntaxKind::ReifiedTriple, 5usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 4usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Verb,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Verb,
+                    );
+                }
+                (SyntaxKind::ReifiedTriple, 6usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 5usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::RtSubject,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::RtSubject,
+                    );
+                }
+                (SyntaxKind::ReifiedTriple, 7usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::RtOpen);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 6usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 6usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::RtSubject, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::RtSubject, 1usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                }
+                (SyntaxKind::RtSubject, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Iri,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Iri,
+                    );
+                }
+                (SyntaxKind::RtSubject, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::BlankNode,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::BlankNode,
+                    );
+                }
+                (SyntaxKind::RtSubject, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::ReifiedTriple,
+                                state: 7usize,
+                            }),
+                        SyntaxKind::ReifiedTriple,
+                    );
+                }
+                (SyntaxKind::RtObject, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::RtObject, 1usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 5usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 6usize,
+                    }));
+                }
+                (SyntaxKind::RtObject, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Iri,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Iri,
+                    );
+                }
+                (SyntaxKind::RtObject, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::BlankNode,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::BlankNode,
+                    );
+                }
+                (SyntaxKind::RtObject, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Literal,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Literal,
+                    );
+                }
+                (SyntaxKind::RtObject, 5usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::TripleTerm,
+                                state: 5usize,
+                            }),
+                        SyntaxKind::TripleTerm,
+                    );
+                }
+                (SyntaxKind::RtObject, 6usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::ReifiedTriple,
+                                state: 7usize,
+                            }),
+                        SyntaxKind::ReifiedTriple,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TripleTerm, 1usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::TtClose);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::TripleTerm, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::TtObject,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::TtObject,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 2usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Verb,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Verb,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 3usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::TtSubject,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::TtSubject,
+                    );
+                }
+                (SyntaxKind::TripleTerm, 5usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::TtOpen);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 4usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::TtSubject, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TtSubject, 1usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                }
+                (SyntaxKind::TtSubject, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Iri,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Iri,
+                    );
+                }
+                (SyntaxKind::TtSubject, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::BlankNode,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::BlankNode,
+                    );
+                }
+                (SyntaxKind::TtObject, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TtObject, 1usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 5usize,
+                    }));
+                }
+                (SyntaxKind::TtObject, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Iri,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Iri,
+                    );
+                }
+                (SyntaxKind::TtObject, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::BlankNode,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::BlankNode,
+                    );
+                }
+                (SyntaxKind::TtObject, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Literal,
+                                state: 1usize,
+                            }),
+                        SyntaxKind::Literal,
+                    );
+                }
+                (SyntaxKind::TtObject, 5usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 0usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::TripleTerm,
+                                state: 5usize,
+                            }),
+                        SyntaxKind::TripleTerm,
+                    );
+                }
+                (SyntaxKind::Annotation, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::Annotation, 1usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                }
+                (SyntaxKind::Annotation, 2usize) => {
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 3usize,
+                    }));
+                    state.add_element(element.pop_push(Rule {
+                        kind: self.kind,
+                        state: 4usize,
+                    }));
+                }
+                (SyntaxKind::Annotation, 3usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::Reifier,
+                                state: 5usize,
+                            }),
+                        SyntaxKind::Reifier,
+                    );
+                }
+                (SyntaxKind::Annotation, 4usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::AnnotationBlock,
+                                state: 3usize,
+                            }),
+                        SyntaxKind::AnnotationBlock,
+                    );
+                }
+                (SyntaxKind::AnnotationBlock, 0usize) => {
+                    if let Some(parent) = element.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::AnnotationBlock, 1usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::AnnotClose);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 0usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 0usize,
+                        }));
+                    }
+                }
+                (SyntaxKind::AnnotationBlock, 2usize) => {
+                    state.add_element_checked(
+                        element
+                            .pop_push(Rule {
+                                kind: self.kind,
+                                state: 1usize,
+                            })
+                            .push(Rule {
+                                kind: SyntaxKind::PredicateObjectList,
+                                state: 7usize,
+                            }),
+                        SyntaxKind::PredicateObjectList,
+                    );
+                }
+                (SyntaxKind::AnnotationBlock, 3usize) => {
+                    let (matched, fb) = state.expect_as_inline(element, SyntaxKind::AnnotOpen);
+                    state.add_element(matched.pop_push(Rule {
+                        kind: self.kind,
+                        state: 2usize,
+                    }));
+                    if let Some(fb) = fb {
+                        state.add_element(fb.pop_push(Rule {
+                            kind: self.kind,
+                            state: 2usize,
+                        }));
+                    }
+                }
                 (SyntaxKind::ClOpen, _) => {
                     let added = state.expect_as(element, SyntaxKind::ClOpen);
                     if let Some(parent) = added.pop() {
@@ -2902,6 +4765,12 @@ mod definitions {
                 }
                 (SyntaxKind::ClClose, _) => {
                     let added = state.expect_as(element, SyntaxKind::ClClose);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TtClose, _) => {
+                    let added = state.expect_as(element, SyntaxKind::TtClose);
                     if let Some(parent) = added.pop() {
                         state.add_element(parent);
                     }
@@ -2924,6 +4793,24 @@ mod definitions {
                         state.add_element(parent);
                     }
                 }
+                (SyntaxKind::RtOpen, _) => {
+                    let added = state.expect_as(element, SyntaxKind::RtOpen);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::TtOpen, _) => {
+                    let added = state.expect_as(element, SyntaxKind::TtOpen);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::RtClose, _) => {
+                    let added = state.expect_as(element, SyntaxKind::RtClose);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
                 (SyntaxKind::BaseToken, _) => {
                     let added = state.expect_as(element, SyntaxKind::BaseToken);
                     if let Some(parent) = added.pop() {
@@ -2936,6 +4823,12 @@ mod definitions {
                         state.add_element(parent);
                     }
                 }
+                (SyntaxKind::VersionToken, _) => {
+                    let added = state.expect_as(element, SyntaxKind::VersionToken);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
                 (SyntaxKind::SparqlBaseToken, _) => {
                     let added = state.expect_as(element, SyntaxKind::SparqlBaseToken);
                     if let Some(parent) = added.pop() {
@@ -2944,6 +4837,12 @@ mod definitions {
                 }
                 (SyntaxKind::SparqlPrefixToken, _) => {
                     let added = state.expect_as(element, SyntaxKind::SparqlPrefixToken);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::SparqlVersionToken, _) => {
+                    let added = state.expect_as(element, SyntaxKind::SparqlVersionToken);
                     if let Some(parent) = added.pop() {
                         state.add_element(parent);
                     }
@@ -2984,6 +4883,24 @@ mod definitions {
                         state.add_element(parent);
                     }
                 }
+                (SyntaxKind::AnnotOpen, _) => {
+                    let added = state.expect_as(element, SyntaxKind::AnnotOpen);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::AnnotClose, _) => {
+                    let added = state.expect_as(element, SyntaxKind::AnnotClose);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
+                (SyntaxKind::Tilde, _) => {
+                    let added = state.expect_as(element, SyntaxKind::Tilde);
+                    if let Some(parent) = added.pop() {
+                        state.add_element(parent);
+                    }
+                }
                 (SyntaxKind::Anon, _) => {
                     let added = state.expect_as(element, SyntaxKind::Anon);
                     if let Some(parent) = added.pop() {
@@ -3020,8 +4937,8 @@ mod definitions {
                         state.add_element(parent);
                     }
                 }
-                (SyntaxKind::Langtag, _) => {
-                    let added = state.expect_as(element, SyntaxKind::Langtag);
+                (SyntaxKind::LangDir, _) => {
+                    let added = state.expect_as(element, SyntaxKind::LangDir);
                     if let Some(parent) = added.pop() {
                         state.add_element(parent);
                     }
@@ -3107,16 +5024,26 @@ impl TokenTrait for SyntaxKind {
         match self {
             SyntaxKind::SqOpen => 1,
             SyntaxKind::ClOpen => 1,
+            SyntaxKind::RtOpen => 1,
+            SyntaxKind::TtOpen => 1,
+            SyntaxKind::AnnotOpen => 1,
             SyntaxKind::SqClose => -1,
             SyntaxKind::ClClose => -1,
+            SyntaxKind::RtClose => -1,
+            SyntaxKind::TtClose => -1,
+            SyntaxKind::AnnotClose => -1,
             _ => 0,
         }
     }
     fn construct_cost(&self) -> isize {
         match self {
+            SyntaxKind::AnnotationBlock => 3isize,
             SyntaxKind::BlankNodePropertyList => 3isize,
             SyntaxKind::Collection => 3isize,
             SyntaxKind::Directive => 20isize,
+            SyntaxKind::ReifiedTriple => 3isize,
+            SyntaxKind::Reifier => 3isize,
+            SyntaxKind::TripleTerm => 3isize,
             _ => 0,
         }
     }

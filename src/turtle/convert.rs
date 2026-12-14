@@ -116,6 +116,12 @@ fn convert_triples(node: &Node) -> Triple {
             Spanned(convert_subject(&subj), range),
             child(node, SyntaxKind::PredicateObjectList),
         )
+    } else if let Some(rt) = child(node, SyntaxKind::ReifiedTriple) {
+        let range = text_range(&rt);
+        (
+            Spanned(convert_reified_triple(&rt), range),
+            child(node, SyntaxKind::PredicateObjectList),
+        )
     } else {
         (Spanned(Term::Invalid, text_range(node)), None)
     };
@@ -143,10 +149,10 @@ fn convert_predicate_object_list(node: &Node) -> Vec<Spanned<PO>> {
             let range = text_range(&v).start..text_range(&ol).end;
             let pred_range = text_range(&v);
             let predicate = convert_verb(&v);
-            let objects = convert_object_list(&ol);
+            let (objects, annotations) = convert_object_list(&ol);
             Spanned(
                 PO {
-                    annotations: Vec::new(),
+                    annotations,
                     predicate: Spanned(predicate, pred_range),
                     object: objects,
                 },
@@ -171,13 +177,64 @@ fn convert_verb(node: &Node) -> Term {
     }
 }
 
-fn convert_object_list(node: &Node) -> Vec<Spanned<Term>> {
-    children(node, SyntaxKind::Object)
-        .map(|o| {
-            let range = text_range(&o);
-            Spanned(convert_object(&o), range)
+// objectList ::= object annotation (',' object annotation)*
+fn convert_object_list(node: &Node) -> (Vec<Spanned<Term>>, Vec<Vec<Spanned<Annotation>>>) {
+    let objects: Vec<_> = children(node, SyntaxKind::Object)
+        .map(|o| Spanned(convert_object(&o), text_range(&o)))
+        .collect();
+    let mut annotations: Vec<Vec<_>> = children(node, SyntaxKind::Annotation)
+        .map(|a| convert_annotation(&a))
+        .collect();
+    annotations.resize(objects.len(), Vec::new());
+    if annotations.iter().all(|a| a.is_empty()) {
+        annotations.clear();
+    }
+    (objects, annotations)
+}
+
+// annotation ::= (reifier | annotationBlock)*
+fn convert_annotation(node: &Node) -> Vec<Spanned<Annotation>> {
+    node.children()
+        .filter_map(|c| match c.kind() {
+            SyntaxKind::Reifier => Some(Spanned(Annotation::Reifier(convert_reifier(&c)), text_range(&c))),
+            SyntaxKind::AnnotationBlock => {
+                let po = child(&c, SyntaxKind::PredicateObjectList)
+                    .map(|n| convert_predicate_object_list(&n))
+                    .unwrap_or_default();
+                Some(Spanned(Annotation::Block(po), text_range(&c)))
+            }
+            _ => None,
         })
         .collect()
+}
+
+// reifier ::= '~' (iri | BlankNode)?
+fn convert_reifier(node: &Node) -> Reifier {
+    let id = node
+        .children()
+        .find(|c| matches!(c.kind(), SyntaxKind::Iri | SyntaxKind::BlankNode))
+        .map(|c| Spanned(convert_object(node), text_range(&c)));
+    Reifier { id }
+}
+
+// reifiedTriple ::= '<<' rtSubject verb rtObject reifier? '>>'
+fn convert_reified_triple(node: &Node) -> Term {
+    let reifier = child(node, SyntaxKind::Reifier).map(|r| Spanned(convert_reifier(&r), text_range(&r)));
+    let triple = convert_triple_term_parts(node, SyntaxKind::RtSubject, SyntaxKind::RtObject);
+    Term::Reified(Box::new(ReifiedTriple { triple, reifier }))
+}
+
+// tripleTerm ::= '<<(' ttSubject verb ttObject ')>>'
+fn convert_triple_term_parts(node: &Node, s: SyntaxKind, o: SyntaxKind) -> TripleTerm {
+    let part = |k| match child(node, k) {
+        Some(n) => Spanned(convert_object(&n), text_range(&n)),
+        None => Spanned(Term::Invalid, text_range(node)),
+    };
+    let predicate = match child(node, SyntaxKind::Verb) {
+        Some(v) => Spanned(convert_verb(&v), text_range(&v)),
+        None => Spanned(Term::Invalid, text_range(node)),
+    };
+    TripleTerm { subject: part(s), predicate, object: part(o) }
 }
 
 fn convert_subject(node: &Node) -> Term {
@@ -205,6 +262,11 @@ fn convert_object(node: &Node) -> Term {
         convert_blank_node_property_list(&bpl)
     } else if let Some(lit) = child(node, SyntaxKind::Literal) {
         Term::Literal(convert_literal(&lit))
+    } else if let Some(tt) = child(node, SyntaxKind::TripleTerm) {
+        let parts = convert_triple_term_parts(&tt, SyntaxKind::TtSubject, SyntaxKind::TtObject);
+        Term::TripleTerm(Box::new(parts))
+    } else if let Some(rt) = child(node, SyntaxKind::ReifiedTriple) {
+        convert_reified_triple(&rt)
     } else {
         Term::Invalid
     }
@@ -320,17 +382,23 @@ fn convert_rdf_literal(node: &Node) -> RDFLiteral {
         (String::new(), StringStyle::Double, 0)
     };
 
-    let lang = child(node, SyntaxKind::Langtag).map(|n| {
-        let span = text_range(&n);
-        let text = terminal_text(&n);
-        let value = text.strip_prefix('@').unwrap_or(&text).to_string();
-        Spanned(value, span)
+    let lang_dir = child(node, SyntaxKind::LangDir).map(|n| (terminal_text(&n), text_range(&n)));
+    let mut direction = None;
+    let lang = lang_dir.map(|(text, span)| {
+        let text = text.strip_prefix('@').unwrap_or(&text);
+        let (lang, dir) = text.split_once("--").unwrap_or((text, ""));
+        direction = match dir {
+            "ltr" => Some(Direction::Ltr),
+            "rtl" => Some(Direction::Rtl),
+            _ => None,
+        };
+        Spanned(lang.to_string(), span)
     });
 
     let ty = child(node, SyntaxKind::Iri).map(|n| Spanned(convert_iri(&n), text_range(&n)));
 
     RDFLiteral {
-        direction: None,
+        direction,
         value,
         quote_style,
         lang,
