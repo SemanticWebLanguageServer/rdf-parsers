@@ -29,6 +29,7 @@ pub fn convert(root: &Node) -> Turtle {
     // TurtleDoc is the initial rule — its contents are direct children of ROOT.
     let mut bases = Vec::new();
     let mut prefixes = Vec::new();
+    let mut versions = Vec::new();
     let mut triples = Vec::new();
 
     for stmt in children(root, SyntaxKind::Statement) {
@@ -41,6 +42,10 @@ pub fn convert(root: &Node) -> Turtle {
                 child(&dir, SyntaxKind::PrefixId).or_else(|| child(&dir, SyntaxKind::SparqlPrefix))
             {
                 prefixes.push(Spanned(convert_prefix(&p), text_range(&p)));
+            } else if let Some(v) =
+                child(&dir, SyntaxKind::Version).or_else(|| child(&dir, SyntaxKind::SparqlVersion))
+            {
+                versions.push(Spanned(convert_version(&v), text_range(&v)));
             }
         } else if let Some(t) = child(&stmt, SyntaxKind::Triples) {
             let range = text_range(&stmt);
@@ -48,7 +53,28 @@ pub fn convert(root: &Node) -> Turtle {
         }
     }
 
-    Turtle::with_bases(bases, prefixes, triples)
+    let mut doc = Turtle::with_bases(bases, prefixes, triples);
+    doc.versions = versions;
+    doc
+}
+
+/// The version string of `@version "1.2" .` or `VERSION '1.2'`, without
+/// its quotes.
+fn convert_version(node: &Node) -> String {
+    // version ::= '@version' VersionSpecifier '.'
+    // sparqlVersion ::= "VERSION" VersionSpecifier
+    // VersionSpecifier ::= STRING_LITERAL_QUOTE | STRING_LITERAL_SINGLE_QUOTE
+    child(node, SyntaxKind::VersionSpecifier)
+        .and_then(|spec| spec.children().next())
+        .map(|n| {
+            let text = terminal_text(&n);
+            let inner = text
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| text.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
+            inner.unwrap_or(&text).to_string()
+        })
+        .unwrap_or_default()
 }
 
 fn convert_base(node: &Node) -> Base {
@@ -436,6 +462,17 @@ mod tests {
         let (result, _) = crate_parse(lang::Rule::new(lang::SyntaxKind::TurtleDoc), input);
         let root = result.syntax::<lang::Lang>();
         convert(&root)
+    }
+
+    #[test]
+    fn test_version_directives() {
+        let input = "@version \"1.2\" .\nVERSION '1.2-basic'\n<a> <b> <c> .";
+        let doc = parse(input);
+        let versions: Vec<_> = doc.versions.iter().map(|v| v.value().as_str()).collect();
+        assert_eq!(versions, ["1.2", "1.2-basic"]);
+        assert_eq!(doc.versions[0].span(), &(0..16));
+        assert_eq!(doc.versions[1].span(), &(17..36));
+        assert_eq!(doc.triples.len(), 1);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
