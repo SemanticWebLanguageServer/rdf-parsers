@@ -20,6 +20,22 @@ fn main() {
         .unwrap();
     println!("cargo:rerun-if-changed={}/manifest.ttl", turtle_dir);
 
+    // ── Turtle 1.2 ────────────────────────────────────────────────────────────
+    // The syntax and evaluation tests of the RDF 1.2 suite.
+    let mut all_turtle12: Vec<TestEntry> = Vec::new();
+    for name in ["syntax", "eval"] {
+        let dir = format!("{}/rdf-tests/rdf/rdf12/rdf-turtle/{}", manifest_dir, name);
+        let manifest_path = format!("{}/manifest.ttl", dir);
+        let content = fs::read_to_string(&manifest_path).unwrap_or_else(|_| {
+            panic!("cannot read {manifest_path}: run `git submodule update --init conformance/rdf-tests`")
+        });
+        let assumed_base = format!("https://w3c.github.io/rdf-tests/rdf/rdf12/rdf-turtle/{}/", name);
+        all_turtle12.append(&mut parse_rdf_manifest(&content, "Turtle", &dir, &assumed_base));
+        println!("cargo:rerun-if-changed={}", manifest_path);
+    }
+    fs::write(Path::new(&out_dir).join("turtle12_tests.rs"), generate_tests(&all_turtle12, "turtle12"))
+        .unwrap();
+
     // ── TriG ─────────────────────────────────────────────────────────────────
     let trig_dir = format!("{}/rdf-tests/rdf/rdf11/rdf-trig", manifest_dir);
     let trig_manifest =

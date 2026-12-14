@@ -47,13 +47,25 @@ fn quads(r: rdf_parsers::resolve::Resolved) -> Result<Vec<NQuad>, Vec<rdf_parser
     if !r.errors.is_empty() {
         return Err(r.errors);
     }
-    let term = |n: Node| match n {
-        Node::Iri(i) => NTerm::Iri(i),
-        Node::Blank(b) => NTerm::BlankNode(b),
-        Node::Literal { lexical, datatype, language, .. } => NTerm::Literal(lexical, language, Some(datatype)),
-        // the RDF 1.1 suites have no triple terms: never equal to anything expected
-        t @ Node::Triple(_) => NTerm::Iri(format!("unsupported triple term {t}")),
-    };
+    fn term(n: Node) -> NTerm {
+        match n {
+            Node::Iri(i) => NTerm::Iri(i),
+            Node::Blank(b) => NTerm::BlankNode(b),
+            // A base direction is compared as part of the language tag.
+            Node::Literal { lexical, datatype, language, direction } => {
+                let language = match (language, direction) {
+                    (Some(l), Some(Direction::Ltr)) => Some(format!("{l}--ltr")),
+                    (Some(l), Some(Direction::Rtl)) => Some(format!("{l}--rtl")),
+                    (l, _) => l,
+                };
+                NTerm::Literal(lexical, language, Some(datatype))
+            }
+            Node::Triple(t) => {
+                let (s, p, o) = *t;
+                NTerm::Triple(Box::new((term(s), term(p), term(o))))
+            }
+        }
+    }
     Ok(r.quads
         .into_iter()
         .map(|q| (term(q.subject), term(q.predicate), term(q.object), q.graph.map(term)))
@@ -123,6 +135,26 @@ pub fn run_turtle_negative_syntax(path: &str) {
 }
 
 pub fn run_turtle_eval(action: &str, result: &str, base_iri: &str) {
+    turtle_eval(action, base_iri, parse_nt_ref(result));
+}
+
+pub fn run_turtle12_positive_syntax(path: &str) {
+    run_turtle_positive_syntax(path);
+}
+
+pub fn run_turtle12_negative_syntax(path: &str) {
+    run_turtle_negative_syntax(path);
+}
+
+/// An RDF 1.2 evaluation test: the expected triples may hold triple terms
+/// and directional language tags.
+pub fn run_turtle12_eval(action: &str, result: &str, base_iri: &str) {
+    turtle_eval(action, base_iri, parse_nt12_ref(result));
+}
+
+/// The quads of `action`, a valid Turtle document, are `expected` up to
+/// blank node labels.
+fn turtle_eval(action: &str, base_iri: &str, expected: Vec<NQuad>) {
     let src = std::fs::read_to_string(action)
         .unwrap_or_else(|_| panic!("cannot read {}", action));
     assert!(
@@ -145,7 +177,6 @@ pub fn run_turtle_eval(action: &str, result: &str, base_iri: &str) {
 
     let got = resolved_quads(&doc, base_iri)
         .unwrap_or_else(|e| panic!("resolve errors in {}: {:?}", action, e));
-    let expected = parse_nt_ref(result);
 
     assert!(
         graphs_isomorphic(got.clone(), expected.clone()),
@@ -377,6 +408,8 @@ pub enum NTerm {
     Iri(String),
     Literal(String, Option<String>, Option<String>), // value, lang, datatype-iri
     BlankNode(String),
+    /// An RDF 1.2 triple term.
+    Triple(Box<(NTerm, NTerm, NTerm)>),
 }
 
 pub type NQuad = (NTerm, NTerm, NTerm, Option<NTerm>);
@@ -405,6 +438,16 @@ pub fn parse_nt_ref(path: &str) -> Vec<NQuad> {
             Some((subj, pred, obj, None))
         })
         .collect()
+}
+
+/// The quads of an RDF 1.2 N-Triples reference file, read with the
+/// library's N-Triples parser and resolver (which know triple terms and
+/// base directions).
+fn parse_nt12_ref(path: &str) -> Vec<NQuad> {
+    use rdf_parsers::resolve::resolve_ntriples;
+    let content = std::fs::read_to_string(path).unwrap_or_else(|_| panic!("cannot read {}", path));
+    let doc = ntriples_doc(&content).unwrap_or_else(|| panic!("reference {} does not parse", path));
+    quads(resolve_ntriples(&doc)).unwrap_or_else(|e| panic!("reference {} does not resolve: {:?}", path, e))
 }
 
 pub fn parse_nq_ref(path: &str) -> Vec<NQuad> {
@@ -610,35 +653,60 @@ fn unescape_iri(iri: &str) -> String {
 // ── graph isomorphism ────────────────────────────────────────────────────────
 
 fn has_bnode(q: &NQuad) -> bool {
-    is_bnode(&q.0)
-        || is_bnode(&q.1)
-        || is_bnode(&q.2)
-        || q.3.as_ref().map(is_bnode).unwrap_or(false)
+    has_bnode_term(&q.0)
+        || has_bnode_term(&q.1)
+        || has_bnode_term(&q.2)
+        || q.3.as_ref().map(has_bnode_term).unwrap_or(false)
 }
 
-fn is_bnode(t: &NTerm) -> bool {
-    matches!(t, NTerm::BlankNode(_))
+/// A blank node, or a triple term with one inside.
+fn has_bnode_term(t: &NTerm) -> bool {
+    match t {
+        NTerm::BlankNode(_) => true,
+        NTerm::Triple(t) => has_bnode_term(&t.0) || has_bnode_term(&t.1) || has_bnode_term(&t.2),
+        _ => false,
+    }
+}
+
+/// `t` with every blank node label (also inside triple terms) passed
+/// through `f`.
+fn map_labels(t: &NTerm, f: &impl Fn(&str) -> String) -> NTerm {
+    match t {
+        NTerm::BlankNode(name) => NTerm::BlankNode(f(name)),
+        NTerm::Triple(t) => NTerm::Triple(Box::new((
+            map_labels(&t.0, f),
+            map_labels(&t.1, f),
+            map_labels(&t.2, f),
+        ))),
+        t => t.clone(),
+    }
+}
+
+/// The blank node labels in `t`, also inside triple terms, added to `out`
+/// in order of first appearance.
+fn collect_labels(t: &NTerm, out: &mut Vec<String>) {
+    match t {
+        NTerm::BlankNode(n) if !out.contains(n) => out.push(n.clone()),
+        NTerm::Triple(t) => {
+            collect_labels(&t.0, out);
+            collect_labels(&t.1, out);
+            collect_labels(&t.2, out);
+        }
+        _ => {}
+    }
 }
 
 fn apply_mapping(q: &NQuad, m: &HashMap<String, String>) -> NQuad {
-    let mt = |t: &NTerm| -> NTerm {
-        if let NTerm::BlankNode(name) = t {
-            if let Some(mapped) = m.get(name) {
-                return NTerm::BlankNode(mapped.clone());
-            }
-        }
-        t.clone()
-    };
+    let f = |name: &str| m.get(name).cloned().unwrap_or_else(|| name.to_string());
+    let mt = |t: &NTerm| map_labels(t, &f);
     (mt(&q.0), mt(&q.1), mt(&q.2), q.3.as_ref().map(mt))
 }
 
 /// The same quads with every blank node label prefixed by `ns` (`#` cannot
 /// occur in a label, so the namespaces are disjoint).
 fn namespaced(quads: Vec<NQuad>, ns: &str) -> Vec<NQuad> {
-    let t = |t: NTerm| match t {
-        NTerm::BlankNode(n) => NTerm::BlankNode(format!("{ns}{n}")),
-        t => t,
-    };
+    let f = |name: &str| format!("{ns}{name}");
+    let t = |t: NTerm| map_labels(&t, &f);
     quads.into_iter().map(|(s, p, o, g)| (t(s), t(p), t(o), g.map(t))).collect()
 }
 
@@ -712,11 +780,22 @@ fn term_can_match(
                 false
             }
         }
+        (NTerm::Triple(at), NTerm::Triple(bt)) => {
+            term_can_match(&at.0, &bt.0, mapping, a_bnodes, b_bnodes)
+                && term_can_match(&at.1, &bt.1, mapping, a_bnodes, b_bnodes)
+                && term_can_match(&at.2, &bt.2, mapping, a_bnodes, b_bnodes)
+        }
         _ => a == b,
     }
 }
 
-pub fn graphs_isomorphic(a: Vec<NQuad>, b: Vec<NQuad>) -> bool {
+pub fn graphs_isomorphic(mut a: Vec<NQuad>, mut b: Vec<NQuad>) -> bool {
+    // A graph is a set: a triple stated twice (`turtle12-eval-annotation-07`
+    // asserts `:s :p :o` in two statements) counts once.
+    a.sort();
+    a.dedup();
+    b.sort();
+    b.dedup();
     if a.len() != b.len() {
         return false;
     }
@@ -742,35 +821,10 @@ pub fn graphs_isomorphic(a: Vec<NQuad>, b: Vec<NQuad>) -> bool {
     let mut a_bnodes: Vec<String> = Vec::new();
     let mut b_bnodes: Vec<String> = Vec::new();
 
-    for q in &a_nonground {
-        for t in [&q.0, &q.1, &q.2] {
-            if let NTerm::BlankNode(n) = t {
-                if !a_bnodes.contains(n) {
-                    a_bnodes.push(n.clone());
-                }
-            }
-        }
-        if let Some(g) = &q.3 {
-            if let NTerm::BlankNode(n) = g {
-                if !a_bnodes.contains(n) {
-                    a_bnodes.push(n.clone());
-                }
-            }
-        }
-    }
-    for q in &b_nonground {
-        for t in [&q.0, &q.1, &q.2] {
-            if let NTerm::BlankNode(n) = t {
-                if !b_bnodes.contains(n) {
-                    b_bnodes.push(n.clone());
-                }
-            }
-        }
-        if let Some(g) = &q.3 {
-            if let NTerm::BlankNode(n) = g {
-                if !b_bnodes.contains(n) {
-                    b_bnodes.push(n.clone());
-                }
+    for (quads, labels) in [(&a_nonground, &mut a_bnodes), (&b_nonground, &mut b_bnodes)] {
+        for q in quads {
+            for t in [&q.0, &q.1, &q.2].into_iter().chain(q.3.as_ref()) {
+                collect_labels(t, labels);
             }
         }
     }

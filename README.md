@@ -14,6 +14,7 @@ The `conformance` crate runs the W3C conformance tests from two git submodules: 
 
 ```
 cargo test -p conformance --test turtle_conformance
+cargo test -p conformance --test turtle12_conformance
 cargo test -p conformance --test trig_conformance
 cargo test -p conformance --test ntriples_conformance
 cargo test -p conformance --test ntriples12_conformance
@@ -24,6 +25,8 @@ cargo test -p conformance --test sparql12_conformance
 
 The N3 suite covers its Turtle tests (with the N3 verdict where N3 differs from Turtle), its parser tests and its extended parser tests. The reasoner tests are left out. Tests the N3 suite marks `rdft:Rejected` are generated with `#[ignore]` (run them with `-- --ignored`). N3 eval tests whose expected result holds formulas are checked for syntax only, since the converter does not represent formulas.
 
+The RDF 1.2 Turtle suite (a W3C Working Draft) runs its syntax tests and its evaluation tests. An evaluation test compares the document's triples, triple terms included, with the expected N-Triples, read by the N-Triples 1.2 parser; graphs compare as sets, blank node labels up to renaming. The Turtle grammar follows RDF 1.2; the RDF 1.1 Turtle suite runs against the same grammar.
+
 The RDF 1.2 N-Triples suite (a W3C Working Draft) runs its syntax tests and its canonicalization tests. A canonicalization test writes the document's triples in canonical N-Triples and compares them with the expected text, blank node labels up to renaming (the resolver relabels them).
 
 The SPARQL suites run the syntax tests. The SPARQL 1.2 suite (a W3C Working Draft) also parses the query or update of each of its evaluation tests, as a positive syntax test: those cover the new functions (`LANGDIR`, `TRIPLE`, `isTRIPLE`, ...), which its syntax tests leave out.
@@ -33,6 +36,7 @@ The SPARQL suites run the syntax tests. The SPARQL 1.2 suite (a W3C Working Draf
 | Suite | Passing | Total | Ignored | % |
 |---|---|---|---|---|
 | Turtle (RDF 1.1) | 313 | 313 | | 100% |
+| Turtle (RDF 1.2) | 109 | 109 | | 100% |
 | TriG (RDF 1.1) | 356 | 356 | | 100% |
 | N-Triples (RDF 1.1) | 70 | 70 | | 100% |
 | N-Triples (RDF 1.2) | 75 | 75 | | 100% |
