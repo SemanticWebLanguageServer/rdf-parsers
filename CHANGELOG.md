@@ -5,7 +5,186 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## v0.5.0 (2026-12-14)
+## v0.6.0 (2026-12-14)
+
+### New Features
+
+ - <csr-id-4253e20abbf3411007ca9e081804b30be86d4ce2/> version directives go to `versions`
+   `@version "1.2" .` and `VERSION '1.2'` now reach the model, as they do
+   for N-Triples and SPARQL: each version string, without its quotes, is
+   in `versions`, spanned over its directive. Both quote styles are read.
+ - <csr-id-df9aceb7575acc4e4437bc4fd2d4e382696d9947/> resolve_n3 and resolve_ntriples
+   Two languages add rules to `resolve`:
+   
+   - `resolve_n3`: N3 binds the empty prefix `:` to `<#>`, the document's
+     own namespace, until the document declares it;
+   - `resolve_ntriples`: N-Triples has no base and allows only absolute
+     IRIs, so a relative IRI is an `ErrorKind::InvalidIri`.
+   
+   `resolve` is unchanged.
+
+### Bug Fixes
+
+ - <csr-id-ea2df1d90c0e44f707b244a5ebef15203ca91b46/> N3 paths, inverse verbs and IRI property lists convert to triples
+   The N3 converter dropped or misread N3 syntax the Turtle model has no
+   form for. It now spells it out as extra triples:
+   
+   - a path `a!p` is a fresh blank node `_:x` with `a p _:x`, and `a^p` one
+     with `_:x p a`; only the path's first item was kept. A path reads from
+     the left: `a!p^r` is `(a!p)^r`;
+   - an inverse verb, `s is p of o` or `s <- p o`, states `o p s`; it was
+     converted as `s p o`. A property list or collection that is the
+     subject of an inverse verb is named first, so it stays one node;
+   - an IRI property list `[ id i p o ]` states `i p o`; its pairs were
+     dropped.
+   
+   The fresh blank nodes are labelled `#1`, `#2`, ..., which no label in a
+   document can be.
+   
+   Directives inside a formula now apply too, and the tree is walked with
+   `descendants` instead of by recursion, which overflowed the stack on
+   too-nested.n3 (1080 nested formulas).
+ - <csr-id-1f6b4cc0f389d3c918f97b389faa7fea70b6f36d/> bracket depth past 127 levels saturates
+   The search tracks bracket depth in an i8. Past 127 nested brackets the
+   addition overflowed: a panic in debug builds, and in release a wrap that
+   garbled the depth comparisons of the incremental bias. It now saturates.
+   The N3 test too-nested.n3 nests 1080 formulas.
+ - <csr-id-baa9bca77109c47026c9d638b642ed6ecf73cd5e/> parse_fast accepts a document only once its root rule is done
+   At the end of the input the search accepted any path whose stack held
+   only the root rule, whatever state that rule was in. N3's root,
+   `n3Doc ::= ((n3Statement ".") | sparqlDirective)*`, expects the `.`
+   itself, so `<s> <p> <o>` without its final dot passed as valid N3.
+   
+   In Fast mode the root must now be finished (state 0). The roots of
+   Turtle, TriG and N-Triples loop over a sub-rule and were never caught
+   out. SPARQL's QueryUnit holds one: an empty query no longer passes the
+   strict parse.
+   
+   The fault-tolerant search still accepts an unfinished root: requiring
+   the root there makes an empty SPARQL query report two errors. An
+   incremental parse of an N3 document without its last dot so falls back
+   to the fault-tolerant search, which accepts it without an error, as
+   before.
+ - <csr-id-5e052364fffa1c0cac2425f729b498da9b9ec0b0/> N-Triples blank node labels cannot contain `:`
+   The grammar's PN_CHARS_U included `:`, so `_::a` and `_:abc:def` were
+   blank nodes. Turtle's PN_CHARS_U has no `:`, and the W3C N-Triples tests
+   reject both (nt-syntax-bad-bnode-01 and -02).
+ - <csr-id-318382f6b16cc27502ee189e1c3e07d18bc3f891/> N3 numbers with a sign, `\u` in IRIs, `>` in strings, keyword case
+   The N3 grammar differed from the N3 Community Group's grammar
+   (grammar/n3.g4 in w3c/N3) in four places:
+   
+   - INTEGER, DECIMAL and DOUBLE had no sign, so `-1` did not lex;
+   - IRIREF had no UCHAR, so `<http://ex/S>` did not lex;
+   - STRING_LITERAL_QUOTE excluded `>`, so `"a > b"` did not lex;
+   - every keyword was double-quoted, which the generator reads as
+     case-insensitive: `@BASE` and `A` were keywords, while `base` and
+     `PreFIX` were not. Now `@prefix`, `@base`, `a`, `has`, `is` and `of`
+     are case-sensitive, and only `PREFIX` and `BASE` are not.
+
+### New Features (BREAKING)
+
+ - <csr-id-f64c6c6d86e45d1f5add858ceaf35e969dbb07dc/> Turtle 1.2
+   The Turtle grammar follows the RDF 1.2 Turtle Working Draft:
+   
+   - `@version` and `VERSION` directives;
+   - triple terms `<<( s p o )>>` as objects, nested or not;
+   - reified triples `<< s p o ~ r >>` as subjects and objects, with an
+     optional reifier;
+   - annotations after an object: reifiers `~ r` and annotation blocks
+     `{| ... |}`, any number of each;
+   - language tags with a base direction, `"x"@en--ltr`.
+   
+   The new constructs cost 3 to invent, as blank node property lists and
+   collections do. `<<`, `<<(`, `{|` and their closing tokens are brackets,
+   so recovery and history track their depth.
+   
+   The converter maps them to the RDF 1.2 model: triple terms to
+   `Term::TripleTerm`, reified triples to `Term::Reified`, annotations to
+   the `annotations` of their predicate-object pair, and `--ltr`/`--rtl`
+   to the literal's direction. Version directives are parsed but not
+   converted.
+ - <csr-id-027fb9df0beb4a489dcca5e1d83ffbed06e4566e/> N-Triples 1.2
+   The N-Triples grammar follows the RDF 1.2 N-Triples Working Draft:
+   
+   - `VERSION "1.2"` directives (the keyword is case-sensitive, the version
+     a double-quoted string);
+   - triple terms `<<( s p o )>>` as objects, nested or not;
+   - language tags with a base direction, `"x"@en--ltr`.
+   
+   The converter maps them to the RDF 1.2 model, as the SPARQL converter
+   does: VERSION directives go to `versions`, triple terms to
+   `Term::TripleTerm`, and `--ltr`/`--rtl` to the literal's direction (only
+   lower case; other suffixes stay in the tag). `split_lang_dir` moves from
+   the SPARQL converter to `model`.
+   
+   The resolver checks two rules of RDF Concepts, for every syntax: a
+   language tag must be well-formed BCP 47 (`InvalidLanguageTag`, which
+   also catches `en--LTR`), and a literal cannot have `rdf:langString` or
+   `rdf:dirLangString` as its `^^` datatype (`LanguageDatatype`). The
+   Turtle, TriG and N3 suites still pass. A `Node` displays as canonical
+   N-Triples: `\b`, `\t` and `\f` are escaped too, and the other control
+   characters, DEL, U+FFFE and U+FFFF as `\u` with four upper case hex
+   digits.
+   
+   The formatter writes the canonical layout, `<s> <p> <<( <a> <b> <c> )>> .`;
+   it used to write terms without spaces between them (`<s><p><o>.`).
+   Without history, recovery closes an unclosed `<<(` before the next
+   triple.
+ - <csr-id-209ba8e3ac2372be3dadba24b80c59bf69ee6942/> SPARQL 1.2
+   The SPARQL grammar follows the SPARQL 1.2 Working Draft:
+   
+   - `VERSION "1.2"` declarations;
+   - triple terms `<<( s p o )>>` in patterns, VALUES and expressions;
+   - reified triples `<< s p o ~ r >>` as subject or object, with or
+     without a property list;
+   - reifiers `~ r` and annotation blocks `{| ... |}` after an object, in
+     patterns and templates;
+   - language tags with a base direction, `"x"@en--ltr`;
+   - `\u` and `\U` escapes in IRIs and strings, and `!!`;
+   - the built-ins LANGDIR, STRLANGDIR, hasLANG, hasLANGDIR, isTRIPLE,
+     TRIPLE, SUBJECT, PREDICATE and OBJECT.
+   
+   The converter maps them to the RDF 1.2 model: VERSION declarations go to
+   `versions`, reifiers and annotation blocks to the object's annotations,
+   triple terms and reified triples to `TripleTerm`s, and `--ltr`/`--rtl`
+   to the literal's direction (only lowercase, as RDF 1.2 requires; other
+   suffixes stay in the tag). An object's span now covers the object
+   alone, not its annotations. `true`/`false` convert ignoring case; `TRUE`
+   used to convert to false. A literal's `Display` writes its direction.
+   
+   The formatter spaces the new brackets, breaks a long annotation block
+   over lines like a property list, and no longer glues a `[ ... ]` or
+   `( ... )` subject to its predicate.
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 10 commits contributed to the release over the course of 13 calendar days.
+ - 18 days passed between releases.
+ - 10 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Version directives go to `versions` ([`4253e20`](https://github.com/ajuvercr/rdf-parsers/commit/4253e20abbf3411007ca9e081804b30be86d4ce2))
+    - Turtle 1.2 ([`f64c6c6`](https://github.com/ajuvercr/rdf-parsers/commit/f64c6c6d86e45d1f5add858ceaf35e969dbb07dc))
+    - N-Triples 1.2 ([`027fb9d`](https://github.com/ajuvercr/rdf-parsers/commit/027fb9df0beb4a489dcca5e1d83ffbed06e4566e))
+    - SPARQL 1.2 ([`209ba8e`](https://github.com/ajuvercr/rdf-parsers/commit/209ba8e3ac2372be3dadba24b80c59bf69ee6942))
+    - N3 paths, inverse verbs and IRI property lists convert to triples ([`ea2df1d`](https://github.com/ajuvercr/rdf-parsers/commit/ea2df1d90c0e44f707b244a5ebef15203ca91b46))
+    - Resolve_n3 and resolve_ntriples ([`df9aceb`](https://github.com/ajuvercr/rdf-parsers/commit/df9aceb7575acc4e4437bc4fd2d4e382696d9947))
+    - Bracket depth past 127 levels saturates ([`1f6b4cc`](https://github.com/ajuvercr/rdf-parsers/commit/1f6b4cc0f389d3c918f97b389faa7fea70b6f36d))
+    - Parse_fast accepts a document only once its root rule is done ([`baa9bca`](https://github.com/ajuvercr/rdf-parsers/commit/baa9bca77109c47026c9d638b642ed6ecf73cd5e))
+    - N-Triples blank node labels cannot contain `:` ([`5e05236`](https://github.com/ajuvercr/rdf-parsers/commit/5e052364fffa1c0cac2425f729b498da9b9ec0b0))
+    - N3 numbers with a sign, `\u` in IRIs, `>` in strings, keyword case ([`318382f`](https://github.com/ajuvercr/rdf-parsers/commit/318382f6b16cc27502ee189e1c3e07d18bc3f891))
+</details>
+
+## v0.5.0 (2026-11-25)
 
 ### New Features
 
@@ -438,9 +617,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <csr-read-only-do-not-edit/>
 
- - 10 commits contributed to the release over the course of 13 calendar days.
- - 18 days passed between releases.
- - 10 commits were understood as [conventional](https://www.conventionalcommits.org).
+ - 13 commits contributed to the release over the course of 1 calendar day.
+ - 1 day passed between releases.
+ - 13 commits were understood as [conventional](https://www.conventionalcommits.org).
  - 0 issues like '(#ID)' were seen in commit messages
 
 ### Commit Details
@@ -450,16 +629,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <details><summary>view details</summary>
 
  * **Uncategorized**
-    - Version directives go to `versions` ([`4253e20`](https://github.com/ajuvercr/rdf-parsers/commit/4253e20abbf3411007ca9e081804b30be86d4ce2))
-    - Turtle 1.2 ([`f64c6c6`](https://github.com/ajuvercr/rdf-parsers/commit/f64c6c6d86e45d1f5add858ceaf35e969dbb07dc))
-    - N-Triples 1.2 ([`027fb9d`](https://github.com/ajuvercr/rdf-parsers/commit/027fb9df0beb4a489dcca5e1d83ffbed06e4566e))
-    - SPARQL 1.2 ([`209ba8e`](https://github.com/ajuvercr/rdf-parsers/commit/209ba8e3ac2372be3dadba24b80c59bf69ee6942))
-    - N3 paths, inverse verbs and IRI property lists convert to triples ([`ea2df1d`](https://github.com/ajuvercr/rdf-parsers/commit/ea2df1d90c0e44f707b244a5ebef15203ca91b46))
-    - Resolve_n3 and resolve_ntriples ([`df9aceb`](https://github.com/ajuvercr/rdf-parsers/commit/df9aceb7575acc4e4437bc4fd2d4e382696d9947))
-    - Bracket depth past 127 levels saturates ([`1f6b4cc`](https://github.com/ajuvercr/rdf-parsers/commit/1f6b4cc0f389d3c918f97b389faa7fea70b6f36d))
-    - Parse_fast accepts a document only once its root rule is done ([`baa9bca`](https://github.com/ajuvercr/rdf-parsers/commit/baa9bca77109c47026c9d638b642ed6ecf73cd5e))
-    - N-Triples blank node labels cannot contain `:` ([`5e05236`](https://github.com/ajuvercr/rdf-parsers/commit/5e052364fffa1c0cac2425f729b498da9b9ec0b0))
-    - N3 numbers with a sign, `\u` in IRIs, `>` in strings, keyword case ([`318382f`](https://github.com/ajuvercr/rdf-parsers/commit/318382f6b16cc27502ee189e1c3e07d18bc3f891))
+    - Find a token's statement neighbour past tokens edited away ([`5297f15`](https://github.com/ajuvercr/rdf-parsers/commit/5297f15595e986c988588518299d318f95c1d082))
+    - Construct costs are the only cost model ([`2ad87db`](https://github.com/ajuvercr/rdf-parsers/commit/2ad87db085a13020e1f1f8016e8e23b230a267fc))
+    - Don't let a repair split a statement of the previous parse ([`4d74ec1`](https://github.com/ajuvercr/rdf-parsers/commit/4d74ec148b68ec59728c661e443dc229749dcc49))
+    - Under construct costs, delete a run of junk as one mistake ([`ac8327b`](https://github.com/ajuvercr/rdf-parsers/commit/ac8327b7d1ef191468b75af53bc7ebfba58b35ee))
+    - Construct costs for SPARQL, N3 and JSON-LD, with a distance table ([`2472b7a`](https://github.com/ajuvercr/rdf-parsers/commit/2472b7a73831289fe005cd2500789dd46e74bbd3))
+    - Add a construct cost model for recovery ([`f65f7bd`](https://github.com/ajuvercr/rdf-parsers/commit/f65f7bdc3b3f63a81667595b6a56439d9fd8005e))
+    - Record the bracket depth a token had in the parse ([`9012eb3`](https://github.com/ajuvercr/rdf-parsers/commit/9012eb3dc8d9fa683f421646f5df89b6636f6ddf))
+    - Give sync-ahead states the right fingerprint ([`20e41d6`](https://github.com/ajuvercr/rdf-parsers/commit/20e41d6f9754a2a223721436319208ef83cc4a07))
+    - Make a stray clause keyword cheap to delete ([`1c1b189`](https://github.com/ajuvercr/rdf-parsers/commit/1c1b1898da820fc82df9271d76bfa1b177add26f))
+    - Choose the recovery engine: global, exact or local ([`6829c6c`](https://github.com/ajuvercr/rdf-parsers/commit/6829c6c5f10eb2a363f2b8f8277abe262b14eed1))
+    - Let recovery close a lone `[` with one missing `]` ([`a9d65ac`](https://github.com/ajuvercr/rdf-parsers/commit/a9d65acf6b4782bfdec45252fbec73fad781acf7))
+    - Build sync-ahead steps for the chosen candidate only ([`ea4f0e1`](https://github.com/ajuvercr/rdf-parsers/commit/ea4f0e1973a2de22e6378e189af698369d7e72da))
+    - Keep the tree aligned with the tokens after a sync-ahead recovery ([`f13f563`](https://github.com/ajuvercr/rdf-parsers/commit/f13f5637a1e6577e02c1c839dcc16d083bb1ffc7))
 </details>
 
 ## v0.4.0 (2026-11-24)
