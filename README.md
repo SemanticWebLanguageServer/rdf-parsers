@@ -1,10 +1,12 @@
 # rdf-parsers
 
-An error-tolerant RDF/SPARQL parser using an A\* search algorithm to find the lowest-cost parse of potentially malformed input.
+Error-tolerant parsers for RDF and SPARQL syntaxes. An A\* search repairs malformed input at a low cost, and the incremental parser uses the previous parse of the document to choose between repairs.
 
 ## Architecture
 
-Grammars are defined in BNF files (`grammars/turtle.txt`, `grammars/sparql.txt`) and compiled into Rust source by the `xtask` code generator. The generated files (`src/turtle.rs`, `src/sparql.rs`) are checked in — run `cargo xtask codegen` after changing a grammar to regenerate them. Each grammar produces a single `Rule { kind: SyntaxKind, state: usize }` struct. The A\* search explores parse states in best-first order, assigning error costs to mismatched tokens.
+Each syntax has a grammar file in `grammars/` (Turtle, TriG, N-Triples, N3, SPARQL, JSON-LD), in the EBNF notation that W3C specifications use, with extra sections that name tokens and set construct costs, brackets and formatting hints. The `xtask` code generator compiles each grammar into `src/<syntax>/parser.rs`. The generated files are checked in: run `cargo codegen` (or `cargo codegen turtle` for one grammar) after changing a grammar. Each grammar produces a single `Rule { kind: SyntaxKind, state: usize }` struct.
+
+The A\* search explores parse states in best-first order. A repair is priced per construct, not per token: inserting a token costs 1, deleting one costs 4, and a construct the repair invents adds the penalty from the grammar's `=== construct_cost ===` section. With a previous parse, giving a token another role than it had there, or splitting one of its statements, costs 50 (see `src/a_star.rs`). The default engine prunes the search to stay fast, so it finds a cheap parse, not always the cheapest one.
 
 The output is a [rowan](https://github.com/rust-analyzer/rowan) concrete syntax tree that preserves all tokens including whitespace and errors.
 
