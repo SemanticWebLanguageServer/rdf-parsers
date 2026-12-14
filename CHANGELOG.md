@@ -82,9 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    Two languages add rules to `resolve`:
    
    - `resolve_n3`: N3 binds the empty prefix `:` to `<#>`, the document's
-     own namespace, until the document declares it;
+   own namespace, until the document declares it;
    - `resolve_ntriples`: N-Triples has no base and allows only absolute
-     IRIs, so a relative IRI is an `ErrorKind::InvalidIri`.
+   IRIs, so a relative IRI is an `ErrorKind::InvalidIri`.
    
    `resolve` is unchanged.
 
@@ -233,13 +233,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    form for. It now spells it out as extra triples:
    
    - a path `a!p` is a fresh blank node `_:x` with `a p _:x`, and `a^p` one
-     with `_:x p a`; only the path's first item was kept. A path reads from
-     the left: `a!p^r` is `(a!p)^r`;
+   with `_:x p a`; only the path's first item was kept. A path reads from
+   the left: `a!p^r` is `(a!p)^r`;
    - an inverse verb, `s is p of o` or `s <- p o`, states `o p s`; it was
-     converted as `s p o`. A property list or collection that is the
-     subject of an inverse verb is named first, so it stays one node;
+   converted as `s p o`. A property list or collection that is the
+   subject of an inverse verb is named first, so it stays one node;
    - an IRI property list `[ id i p o ]` states `i p o`; its pairs were
-     dropped.
+   dropped.
    
    The fresh blank nodes are labelled `#1`, `#2`, ..., which no label in a
    document can be.
@@ -280,9 +280,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    - IRIREF had no UCHAR, so `<http://ex/S>` did not lex;
    - STRING_LITERAL_QUOTE excluded `>`, so `"a > b"` did not lex;
    - every keyword was double-quoted, which the generator reads as
-     case-insensitive: `@BASE` and `A` were keywords, while `base` and
-     `PreFIX` were not. Now `@prefix`, `@base`, `a`, `has`, `is` and `of`
-     are case-sensitive, and only `PREFIX` and `BASE` are not.
+   case-insensitive: `@BASE` and `A` were keywords, while `base` and
+   `PreFIX` were not. Now `@prefix`, `@base`, `a`, `has`, `is` and `of`
+   are case-sensitive, and only `PREFIX` and `BASE` are not.
 
 ### Performance
 
@@ -367,9 +367,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    - `@version` and `VERSION` directives;
    - triple terms `<<( s p o )>>` as objects, nested or not;
    - reified triples `<< s p o ~ r >>` as subjects and objects, with an
-     optional reifier;
+   optional reifier;
    - annotations after an object: reifiers `~ r` and annotation blocks
-     `{| ... |}`, any number of each;
+   `{| ... |}`, any number of each;
    - language tags with a base direction, `"x"@en--ltr`.
    
    The new constructs cost 3 to invent, as blank node property lists and
@@ -385,7 +385,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    The N-Triples grammar follows the RDF 1.2 N-Triples Working Draft:
    
    - `VERSION "1.2"` directives (the keyword is case-sensitive, the version
-     a double-quoted string);
+   a double-quoted string);
    - triple terms `<<( s p o )>>` as objects, nested or not;
    - language tags with a base direction, `"x"@en--ltr`.
    
@@ -414,13 +414,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
    - `VERSION "1.2"` declarations;
    - triple terms `<<( s p o )>>` in patterns, VALUES and expressions;
    - reified triples `<< s p o ~ r >>` as subject or object, with or
-     without a property list;
+   without a property list;
    - reifiers `~ r` and annotation blocks `{| ... |}` after an object, in
-     patterns and templates;
+   patterns and templates;
    - language tags with a base direction, `"x"@en--ltr`;
    - `\u` and `\U` escapes in IRIs and strings, and `!!`;
    - the built-ins LANGDIR, STRLANGDIR, hasLANG, hasLANGDIR, isTRIPLE,
-     TRIPLE, SUBJECT, PREDICATE and OBJECT.
+   TRIPLE, SUBJECT, PREDICATE and OBJECT.
    
    The converter maps them to the RDF 1.2 model: VERSION declarations go to
    `versions`, reifiers and annotation blocks to the object's annotations,
