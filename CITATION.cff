@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use rdf-parsers, please cite it using these metadata."
+type: software
+title: rdf-parsers
+abstract: >-
+  A Rust parser generator that turns the EBNF grammars of the W3C
+  specifications of RDF's syntaxes (Turtle, TriG, N-Triples, N3, SPARQL, and
+  JSON for JSON-LD) into fault-tolerant parsers. On broken input, an A* search
+  finds a cheap repair, steered by the document's previous versions, and
+  returns a lossless concrete syntax tree.
+authors:
+  - given-names: Arthur
+    family-names: Vercruysse
+    orcid: "https://orcid.org/0000-0003-1586-5122"
+    affiliation: "IDLab, Department of Electronics and Information Systems, Ghent University – imec"
+repository-code: "https://github.com/SemanticWebLanguageServer/rdf-parsers"
+url: "https://crates.io/crates/rdf-parsers"
+doi: 10.5281/zenodo.25197627
+license: MIT
+keywords:
+  - RDF
+  - Turtle
+  - TriG
+  - N3
+  - SPARQL
+  - parser generator
+  - fault-tolerant parsing
+  - error recovery
+  - language server
