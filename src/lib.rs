@@ -11,6 +11,7 @@ mod incremental;
 pub use a_star::Fingerprint;
 pub use a_star::ParseMode;
 pub use a_star::ParserTrait;
+pub use a_star::SplitScope;
 #[doc(hidden)]
 pub use a_star::{
     CONSTRUCT_DELETE, CONSTRUCT_DELETE_MORE, CONSTRUCT_INSERT, DEFAULT_LOCAL_WINDOW, Engine, last_commits,
@@ -254,6 +255,10 @@ pub struct PrevParseInfo {
     /// Per token: the token before it in its top-level unit, if any (see
     /// `unit_predecessors`), anchored like the roles.  Empty when not known.
     unit_pred: Vec<Option<u32>>,
+    /// Per token with a `unit_pred`: where the two met in the tree, as
+    /// `(up, down)`: the rule levels from the token before it up to the
+    /// smallest rule node holding both, and from there down to this token.
+    unit_lca: Vec<(u16, u16)>,
 }
 
 impl PrevParseInfo {
@@ -266,6 +271,7 @@ impl PrevParseInfo {
             memo: Default::default(),
             anchored: Vec::new(),
             unit_pred: Vec::new(),
+            unit_lca: Vec::new(),
         }
     }
 }
@@ -305,6 +311,10 @@ pub struct ParseOptions {
     /// search without pruning (`Engine::Exact`), or a repair per error
     /// (`Engine::Local`).
     pub engine: Engine,
+    /// Which statement splits a repair pays for: a new top-level unit only
+    /// (`SplitScope::Unit`, the default), or any rule node that held two
+    /// neighbouring unchanged tokens (`SplitScope::Subtree`).
+    pub split: SplitScope,
 }
 
 impl Default for ParseOptions {
@@ -314,6 +324,7 @@ impl Default for ParseOptions {
             time_budget: None,
             max_iterations: a_star::DEFAULT_MAX_ITERATIONS,
             engine: Engine::Global,
+            split: SplitScope::default(),
         }
     }
 }
@@ -374,6 +385,7 @@ where
         reuse.as_ref(),
         None,
         Engine::Global,
+        SplitScope::Unit,
     );
     let (list, memo) = match found {
         Some(found) => found.finish(reuse.as_ref()),
@@ -389,18 +401,27 @@ where
                     kept[old] = true;
                 }
                 let unit_pred = |i: usize| prev.unit_pred.get(i).copied().flatten().map(|p| p as usize);
+                let unit_lca = |i: usize| prev.unit_lca.get(i).copied().unwrap_or_default();
                 // The last unchanged non-trivia token so far (old index).
                 let mut last_old: Option<usize> = None;
+                let mut links: Vec<(u16, u16)> = Vec::new();
                 for (old, new) in unchanged {
                     if !tokens[new].kind.skips() {
                         // The nearest token before this one in its unit that
                         // is still there: tokens edited away (a name being
                         // typed) are skipped.
                         let mut pred = unit_pred(old);
+                        links.clear();
+                        links.push(unit_lca(old));
                         while let Some(p) = pred.filter(|&p| !kept[p]) {
+                            links.push(unit_lca(p));
                             pred = unit_pred(p);
                         }
-                        tokens[new].set_unit_linked(pred.is_some() && pred == last_old);
+                        let linked = pred.is_some() && pred == last_old;
+                        tokens[new].set_unit_linked(linked);
+                        if linked {
+                            tokens[new].set_link_up(levels_up(&links));
+                        }
                         last_old = Some(old);
                     }
                     let prev_tok = &prev.tokens[old];
@@ -420,6 +441,7 @@ where
                 reuse.as_ref(),
                 deadline,
                 options.engine,
+                options.split,
             )
             .map(|found| found.finish(reuse.as_ref()))
             .unwrap_or_default()
@@ -443,7 +465,8 @@ where
             t.to_prev_token(d)
         })
         .collect();
-    let mut unit_pred = unit_predecessors::<T::Kind>(&parse.green_node, tokens.len()).unwrap_or_default();
+    let (mut unit_pred, mut unit_lca) =
+        unit_predecessors::<T::Kind>(&parse.green_node, tokens.len()).unwrap_or_default();
     let anchored = match settled_tokens::<T::Kind>(&parse.green_node, tokens.len()) {
         Some(settled) => anchor_history(
             prev,
@@ -452,6 +475,7 @@ where
             settled,
             &mut prev_tokens,
             &mut unit_pred,
+            &mut unit_lca,
         ),
         None => Vec::new(),
     };
@@ -461,6 +485,7 @@ where
         memo,
         anchored,
         unit_pred,
+        unit_lca,
     };
     (parse, prev)
 }
@@ -513,35 +538,98 @@ fn settled_tokens<K: TokenTrait>(green: &rowan::GreenNode, n_tokens: usize) -> O
 /// Per token, trivia included: the index of the token before it in its
 /// top-level unit (a child node of the root, such as a Turtle statement),
 /// trivia skipped.  `None` for trivia, for the first token of a unit and for
-/// tokens outside any unit (deleted between units).  `None` overall if the
-/// tree does not hold exactly `n_tokens` tokens.
+/// tokens outside any unit (deleted between units).  With it, where the two
+/// tokens meet in the tree: `(up, down)`, the rule levels from the token
+/// before up to the smallest rule node that holds both, and from there down
+/// to the token (`(0, 0)` without a token before).  Levels count the rules
+/// of the search's stack: a node that only wraps its one token of the same
+/// kind (a token matched inline, or by its own token rule) and an error
+/// node around a deleted token are no level.  `None` overall if the tree
+/// does not hold exactly `n_tokens` tokens.
 fn unit_predecessors<K: TokenTrait>(
     green: &rowan::GreenNode,
     n_tokens: usize,
-) -> Option<Vec<Option<u32>>> {
+) -> Option<(Vec<Option<u32>>, Vec<(u16, u16)>)> {
     use rowan::{GreenNodeData, NodeOrToken};
     let error: rowan::SyntaxKind = K::ERROR.into();
-    fn leaves<K: TokenTrait>(n: &GreenNodeData, last: &mut Option<u32>, out: &mut Vec<Option<u32>>) {
+    fn is_rule(n: &GreenNodeData, error: rowan::SyntaxKind) -> bool {
+        let mut children = n.children();
+        let wrapper = matches!(
+            (children.next(), children.next()),
+            (Some(NodeOrToken::Token(t)), None) if t.kind() == n.kind()
+        );
+        n.kind() != error && !wrapper
+    }
+    /// The walk through one unit: the last token, its level, and the
+    /// lowest level the walk has been at since.
+    struct Walk {
+        last: Option<(u32, u16)>,
+        low: u16,
+    }
+    fn leaves<K: TokenTrait>(
+        n: &GreenNodeData,
+        level: u16,
+        error: rowan::SyntaxKind,
+        walk: &mut Walk,
+        out: &mut (Vec<Option<u32>>, Vec<(u16, u16)>),
+    ) {
         for c in n.children() {
             match c {
-                NodeOrToken::Node(n) => leaves::<K>(n, last, out),
-                NodeOrToken::Token(t) if K::from(t.kind()).skips() => out.push(None),
+                NodeOrToken::Node(c) => {
+                    let inner = level.saturating_add(is_rule(c, error) as u16);
+                    leaves::<K>(c, inner, error, walk, out);
+                    walk.low = walk.low.min(level);
+                }
+                NodeOrToken::Token(t) if K::from(t.kind()).skips() => {
+                    out.0.push(None);
+                    out.1.push((0, 0));
+                }
                 NodeOrToken::Token(_) => {
-                    out.push(*last);
-                    *last = Some(out.len() as u32 - 1);
+                    out.0.push(walk.last.map(|(i, _)| i));
+                    out.1.push(walk.last.map_or((0, 0), |(_, l)| (l - walk.low, level - walk.low)));
+                    walk.last = Some((out.0.len() as u32 - 1, level));
+                    walk.low = level;
                 }
             }
         }
     }
-    let mut out = Vec::with_capacity(n_tokens);
+    let mut out = (Vec::with_capacity(n_tokens), Vec::with_capacity(n_tokens));
     for c in green.children() {
         match c {
-            NodeOrToken::Node(n) if n.kind() != error => leaves::<K>(n, &mut None, &mut out),
-            NodeOrToken::Node(n) => out.extend(std::iter::repeat_n(None, count_tokens(n))),
-            NodeOrToken::Token(_) => out.push(None),
+            NodeOrToken::Node(n) if n.kind() != error => {
+                let mut walk = Walk { last: None, low: u16::MAX };
+                // The root is level 1, as the root rule is the stack's first.
+                leaves::<K>(n, 1 + is_rule(n, error) as u16, error, &mut walk, &mut out)
+            }
+            NodeOrToken::Node(n) => {
+                let k = count_tokens(n);
+                out.0.extend(std::iter::repeat_n(None, k));
+                out.1.extend(std::iter::repeat_n((0, 0), k));
+            }
+            NodeOrToken::Token(_) => {
+                out.0.push(None);
+                out.1.push((0, 0));
+            }
         }
     }
-    (out.len() == n_tokens).then_some(out)
+    (out.0.len() == n_tokens).then_some(out)
+}
+
+/// `SplitScope::Subtree`: how many rule levels above an unchanged token `a`
+/// the smallest rule node was that held both it and a later token `b` it is
+/// linked to, from the links `(up, down)` of the tokens between them in the
+/// history (see `unit_predecessors`), `b`'s first: `a`'s successors were
+/// edited away.  The node holding a run of tokens is the highest of the
+/// nodes holding each neighbouring pair.  Levels are relative to `a`, so
+/// links from different parses (see `anchor_history`) combine.
+fn levels_up(links: &[(u16, u16)]) -> u16 {
+    let (mut level, mut low) = (0i32, 0i32);
+    for &(up, down) in links.iter().rev() {
+        let join = level - up as i32;
+        low = low.min(join);
+        level = join + down as i32;
+    }
+    (-low).clamp(0, u16::MAX as i32) as u16
 }
 
 fn count_tokens(n: &rowan::GreenNodeData) -> usize {
@@ -568,6 +656,7 @@ fn anchor_history(
     mut anchored: Vec<bool>,
     out: &mut [PrevToken],
     unit_pred: &mut [Option<u32>],
+    unit_lca: &mut [(u16, u16)],
 ) -> Vec<bool> {
     let Some(prev) = prev.filter(|p| p.anchored.len() == p.tokens.len()) else {
         return anchored;
@@ -607,6 +696,9 @@ fn anchor_history(
                     }
                 });
             }
+            if let Some(l) = unit_lca.get_mut(i) {
+                *l = prev.unit_lca.get(j).copied().unwrap_or_default();
+            }
             anchored[i] = true;
         }
     }
@@ -631,4 +723,56 @@ fn unchanged_tokens(old_texts: &[&str], new_texts: &[&str]) -> Vec<(usize, usize
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::turtle::{Rule, SyntaxKind};
+
+    /// `(text, predecessor's text, (up, down))` of each linked token.
+    fn links(text: &str) -> Vec<(String, String, (u16, u16))> {
+        let (parse, tokens) = parse_fast(Rule::new(SyntaxKind::TurtleDoc), text).unwrap();
+        let (pred, lca) = unit_predecessors::<SyntaxKind>(&parse.green_node, tokens.len()).unwrap();
+        (0..tokens.len())
+            .filter_map(|i| pred[i].map(|p| (tokens[i].text().into(), tokens[p as usize].text().into(), lca[i])))
+            .collect()
+    }
+
+    /// Levels count the rules of the search's stack (the root is 1, a
+    /// token's own node is none): `ex:a` sits at 6 (Statement, Triples,
+    /// Subject, Iri, PrefixedName), `ex:p` and `ex:q` at 8, `;` at 4
+    /// (PredicateObjectList), `(` at 7 (Collection), `.` at 2.
+    #[test]
+    fn links_record_where_two_tokens_meet() {
+        let got = links("ex:a ex:p ex:o ; ex:q ( ex:r ) .\nex:s ex:t ex:u .\n");
+        let want = [
+            ("ex:p", "ex:a", (3, 5)), // Triples
+            ("ex:o", "ex:p", (4, 4)), // PredicateObjectList
+            (";", "ex:o", (4, 0)),
+            ("ex:q", ";", (0, 4)),
+            ("(", "ex:q", (4, 3)),
+            ("ex:r", "(", (0, 3)), // Collection
+            (")", "ex:r", (3, 0)),
+            (".", ")", (5, 0)), // Statement
+            ("ex:t", "ex:s", (3, 5)), // a new statement: no link from `.`
+            ("ex:u", "ex:t", (4, 4)),
+            (".", "ex:u", (6, 0)),
+        ];
+        let want: Vec<_> = want.iter().map(|&(a, b, l)| (a.to_string(), b.to_string(), l)).collect();
+        assert_eq!(got, want);
+    }
+
+    /// With tokens edited away in between, the node that held both ends is
+    /// the highest of the nodes along the way.
+    #[test]
+    fn levels_up_spans_tokens_edited_away() {
+        // `ex:o` to `ex:q`, `;` gone: up from `ex:o` to the predicate-object list.
+        assert_eq!(levels_up(&[(0, 4), (4, 0)]), 4);
+        // `ex:r` to `.`, `)` gone: up from `ex:r` (10) to the statement (2).
+        assert_eq!(levels_up(&[(5, 0), (3, 0)]), 8);
+        // `ex:p` to `;`, `ex:o` gone: the list, 4 levels above `ex:p`.
+        assert_eq!(levels_up(&[(4, 0), (4, 4)]), 4);
+        assert_eq!(levels_up(&[(3, 5)]), 3);
+    }
 }

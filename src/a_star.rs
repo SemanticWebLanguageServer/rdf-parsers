@@ -56,6 +56,32 @@ pub enum Engine {
     Local { window: usize },
 }
 
+/// Which statement splits a repair pays for (see `AStar::splits_unit`).
+///
+/// History links each unchanged token to the token before it in the
+/// previous parse, within the same top-level unit (a child of the root, such
+/// as a Turtle statement).  A repair that separates two linked tokens costs
+/// `UNIT_SPLIT_COST`; a split the text makes (a typed `.`) is free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitScope {
+    /// Only a repair that starts a new top-level unit between two linked
+    /// tokens pays.  In Turtle that is a new statement; in TriG a graph
+    /// block is one unit, and in SPARQL the whole query, so the cost never
+    /// applies inside them.  The behaviour of rdf-parsers 0.6.0.
+    #[default]
+    Unit,
+    /// A repair pays when it closes the smallest rule node that held both
+    /// linked tokens in the previous parse (their lowest common ancestor),
+    /// and opens another in its place, before the second token.  Inserting
+    /// or deleting tokens inside that node stays free, and so does closing
+    /// it with a typed token (a `)`, or a `.` after it), even if a repair
+    /// follows.  Where that node is a top-level unit (a Turtle statement)
+    /// this is the rule of `Unit`, but for that last exemption; it also
+    /// covers a statement in a TriG graph, a triple pattern in a SPARQL
+    /// group, and the nodes inside a statement.
+    Subtree,
+}
+
 /// What a repair costs: inserting a missing token costs `CONSTRUCT_INSERT`,
 /// deleting one `CONSTRUCT_DELETE` (`CONSTRUCT_DELETE_MORE` right after
 /// another deletion), and a construct the repair invents (entered with its
@@ -196,9 +222,10 @@ pub const DEFAULT_POPS_PER_POSITION: u32 = 4096;
 /// the previous parse, at the same bracket depth.
 const ROLE_CONFLICT_COST: isize = 50;
 
-/// Extra cost of a repair that splits a top-level unit of the previous parse
-/// in two: see `AStar::splits_unit`.  As much as a role conflict, since the
-/// tokens after the split keep their roles but change statements.
+/// Extra cost of a repair that splits a top-level unit (or, with
+/// `SplitScope::Subtree`, any rule node) of the previous parse in two: see
+/// `AStar::splits_unit`.  As much as a role conflict, since the tokens after
+/// the split keep their roles but change statements.
 const UNIT_SPLIT_COST: isize = ROLE_CONFLICT_COST;
 
 /// Number of consecutive error operations that triggers sync-point scanning.
@@ -240,6 +267,19 @@ fn unmatched_brackets<K: TokenTrait>(tokens: &[FatToken<K>]) -> (Vec<u32>, Vec<u
         close_from[i] = close_from[i + 1] + unmatched_close[i] as u32;
     }
     (open_before, close_from)
+}
+
+/// Whether `t` is an unchanged token (it has a place in the previous parse),
+/// white space excluded: the tokens history links (see `SplitScope`).
+/// Only unchanged tokens get a depth from the previous parse before the
+/// search.
+fn is_link_point<K: TokenTrait>(t: &FatToken<K>) -> bool {
+    !t.kind.skips() && t.old_depth().is_some()
+}
+
+/// A stack length as a level for `Element::anchor`.
+fn level(len: usize) -> u16 {
+    len.min(u16::MAX as usize) as u16
 }
 
 pub struct AStar<'a, R: ParserTrait> {
@@ -332,6 +372,13 @@ pub struct AStar<'a, R: ParserTrait> {
     /// top-level unit with the unchanged token before it, which lies before
     /// this position.
     linked_ahead: Vec<bool>,
+    /// Which splits cost `UNIT_SPLIT_COST`.
+    split: SplitScope,
+    /// `SplitScope::Subtree`, per token position: the first unchanged token
+    /// from there on (white space and new tokens skipped), if it is linked to
+    /// the unchanged token before it, and then its `link_up`.  Empty for
+    /// `SplitScope::Unit`.
+    up_ahead: Vec<Option<u16>>,
 }
 
 impl<'a, R: ParserTrait> AStar<'a, R> {
@@ -382,7 +429,29 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             committed_excess: 0,
             commits: 0,
             has_history: false,
+            split: SplitScope::Unit,
+            up_ahead: Vec::new(),
         }
+    }
+
+    /// Sets which splits cost `UNIT_SPLIT_COST` (fault-tolerant mode only).
+    fn set_split(&mut self, split: SplitScope) {
+        self.split = split;
+        self.up_ahead = Vec::new();
+        if split == SplitScope::Unit {
+            return;
+        }
+        let tokens = self.tokens;
+        let mut up_ahead = vec![None; tokens.len() + 1];
+        for i in (0..tokens.len()).rev() {
+            let t = &tokens[i];
+            up_ahead[i] = if !is_link_point(t) {
+                up_ahead[i + 1]
+            } else {
+                t.unit_linked().then(|| t.link_up())
+            };
+        }
+        self.up_ahead = up_ahead;
     }
 
     /// Creates an `AStar` configured for fast, non-fault-tolerant parsing.
@@ -421,6 +490,8 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             commits: 0,
             has_history: false,
             linked_ahead: Vec::new(),
+            split: SplitScope::Unit,
+            up_ahead: Vec::new(),
         }
     }
 
@@ -498,6 +569,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                         depth: e.current_depth,
                         steps: e.list.len(),
                         cost: e.cost,
+                        seen: e.seen,
                     });
                 }
                 if self.try_splice(&e) {
@@ -848,10 +920,60 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
     /// `ex:q ex:r` moves to another subject.  A split the text makes (a
     /// typed `.`) follows a match and is free, and so is a new unit next to
     /// tokens that were not together before.
+    ///
+    /// With `SplitScope::Subtree` the unit is the smallest rule node that held
+    /// both tokens in the history, `link_up` levels above the rule that
+    /// consumed the first one, `a`, in this path (`split_floor`).  The
+    /// element splits it when it enters a rule at that level or above, right
+    /// after a repair: to get there the stack went below that level since
+    /// `a`, so the node was closed, and this rule takes its place.  Only the
+    /// first rule entered on the way back up from the lowest point since `a`
+    /// pays (`anchor.1 + 1`), not the rules inside it.  Levels count from
+    /// `a`, not from the root, so a bracket typed or deleted before `a` does
+    /// not move them.  In the example above, `;` and `ex:q` were both held
+    /// by the predicate-object list: inserting an object and a `;` for `ex:n`
+    /// keeps it open and is free, while inserting `.` closes it, and the
+    /// statement, and pays.  If the text closed the node (`text_closed`),
+    /// the split is free even when a repair follows.
     fn splits_unit(&self, element: &Element<R>) -> bool {
-        element.parent.len() == 2
-            && element.consecutive_errors > 0
-            && self.linked_ahead.get(element.state.1).copied().unwrap_or(false)
+        if element.consecutive_errors == 0 {
+            return false;
+        }
+        match self.split {
+            SplitScope::Unit => {
+                element.parent.len() == 2
+                    && self.linked_ahead.get(element.state.1).copied().unwrap_or(false)
+            }
+            SplitScope::Subtree => {
+                let n = element.parent.len();
+                n == element.anchor.1 as usize + 1
+                    && !element.split_free
+                    && self.split_floor(element).is_some_and(|lca| n <= lca as usize)
+            }
+        }
+    }
+
+    /// `SplitScope::Subtree`: whether the text closed the node that held the
+    /// last unchanged token and the next one: the stack is below that node,
+    /// and has only been popped (no repair) since a new token that the
+    /// parse put at that node's level or above.  That token closed it (a
+    /// typed `)` or `]`) or follows its end (a typed `.`): the split is the
+    /// text's, and a repair after it (a `;` inserted after the `)`) does not
+    /// make it the repair's.
+    fn text_closed(&self, element: &Element<R>) -> bool {
+        element.seen_new
+            && element.consecutive_errors == 0
+            && self
+                .split_floor(element)
+                .is_some_and(|lca| element.seen.0 <= lca && element.parent.len() < lca as usize)
+    }
+
+    /// `SplitScope::Subtree`: the stack length at which the rule node that
+    /// held both the last unchanged token this path consumed and the next one
+    /// sits, if the two are linked and it is below the root.
+    fn split_floor(&self, element: &Element<R>) -> Option<u16> {
+        let up = self.up_ahead.get(element.state.1).copied().flatten()?;
+        element.anchor.0.checked_sub(up).filter(|&lca| lca >= 2)
     }
 
     pub fn add_element(&mut self, mut element: Element<R>) -> bool {
@@ -861,6 +983,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
         // invalid documents.
         if self.mode == ParseMode::Fast && element.has_error {
             return false;
+        }
+
+        if self.split != SplitScope::Unit && !element.split_free && self.text_closed(&element) {
+            element.split_free = true;
         }
 
         // Drop elements that have exceeded the maximum consecutive error span.
@@ -999,6 +1125,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                 // (missing) brackets count too: the parse continues as if
                 // they were there.
                 let new_depth = element.current_depth.saturating_add(token.bracket_delta());
+                // The stack length of the rule that consumes the token: a
+                // token's own rule (`expect_as`, not wrapped) is no node of
+                // its own in the history (see `unit_predecessors`).
+                let len = level(element.parent.len() - !wrapped as usize);
 
                 let (fallback, bias, h) = if self.mode == ParseMode::Fast {
                     // Fast mode: no role-conflict check, no fallback branch, h = 0.
@@ -1046,6 +1176,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                                     marks: element.marks.clone(),
                                     fresh: 0,
                                     run_end: element.run_end,
+                                    anchor: element.anchor,
+                                    seen: element.seen,
+                                    seen_new: element.seen_new,
+                                    split_free: element.split_free,
                                 });
                                 (insert_error, ROLE_CONFLICT_COST)
                             } else {
@@ -1076,6 +1210,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                                     marks: element.marks.clone(),
                                     fresh: 0,
                                     run_end: element.run_end,
+                                    anchor: element.anchor,
+                                    seen: element.seen,
+                                    seen_new: element.seen_new,
+                                    split_free: element.split_free,
                                 });
                                 // One-time delta-adoption cost: proportional to how much
                                 // the assumed delta changes.  When depth info is unavailable
@@ -1141,6 +1279,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                     marks: element.marks.clone(),
                     fresh: 0, // the constructs entered here got a real token
                     run_end: usize::MAX,
+                    anchor: if is_link_point(found) { (len, len) } else { element.anchor },
+                    seen: (len, len),
+                    seen_new: !is_link_point(found),
+                    split_free: element.split_free && !is_link_point(found),
                 };
 
                 return (matched, fallback);
@@ -1170,6 +1312,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             marks: element.marks.clone(),
             fresh: 0, // the constructs entered here are invented, and paid for
             run_end: element.run_end,
+            anchor: element.anchor,
+            seen: element.seen,
+            seen_new: element.seen_new,
+            split_free: element.split_free,
         };
 
         (error, None)
@@ -1221,6 +1367,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             0
         };
 
+        let len = level(element.parent.len());
         let del_element = Element {
             list: element.list.prepend(Step::Delete),
             parent: element.parent.clone(),
@@ -1237,6 +1384,10 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             marks: element.marks.clone(),
             fresh: element.fresh, // a construct may still start with a typed token
             run_end: next,
+            anchor: if is_link_point(tok) { (len, len) } else { element.anchor },
+            seen: (len, len),
+            seen_new: !is_link_point(tok),
+            split_free: element.split_free && !is_link_point(tok),
         };
         self.add_element(del_element);
     }
@@ -1327,6 +1478,9 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             // every later token in the node meant for the one after it.
             let list = (0..b.pops).fold(element.list.clone(), |l, _| l.prepend(Step::end()));
             let list = (0..b.skipped).fold(list, |l, _| l.prepend(Step::Delete));
+            // The skipped tokens are deleted in the ancestor.
+            let len = level(b.parent.len());
+            let link_point = self.tokens[pos..b.next].iter().any(is_link_point);
             self.add_element(Element {
                 list,
                 parent: b.parent,
@@ -1343,6 +1497,14 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                 marks: element.marks.clone(),
                 fresh: 0,
                 run_end: b.next,
+                anchor: if link_point {
+                    (len, len)
+                } else {
+                    (element.anchor.0, element.anchor.1.min(len))
+                },
+                seen: (len, len),
+                seen_new: false,
+                split_free: element.split_free && !link_point,
             });
         }
     }
@@ -1400,6 +1562,21 @@ pub struct Element<R: ParserTrait> {
     /// (`usize::MAX` if none since): deleting the token there continues the
     /// same run of deletions.
     run_end: usize,
+    /// `(stack length, lowest stack length since)` at the last unchanged
+    /// token this path consumed, counting the rule that consumed it (see
+    /// `AStar::splits_unit`).  `(0, 0)` before the first one.
+    anchor: (u16, u16),
+    /// The same at the last token this path consumed, unchanged or not.  A
+    /// checkpoint keeps it, so a parse that resumes there knows its anchor:
+    /// every token before the checkpoint is unchanged.
+    seen: (u16, u16),
+    /// Whether the last token this path consumed was new (not unchanged),
+    /// and matched.
+    seen_new: bool,
+    /// Whether the text itself closed the rule node that held the last
+    /// unchanged token and the next one (see `AStar::splits_unit`), so that
+    /// a split there is free.
+    split_free: bool,
 }
 
 /// Minimum distance in token indices (trivia included) between two marks.
@@ -1416,6 +1593,7 @@ struct Mark<R: ParserTrait> {
     depth: i8,
     steps: usize,
     cost: isize,
+    seen: (u16, u16),
 }
 
 /// A path that reached the state of a previous parse's checkpoint, after
@@ -1466,6 +1644,10 @@ impl<R: ParserTrait> Element<R> {
             marks: List::default(),
             fresh: 0,
             run_end: usize::MAX,
+            anchor: (0, 0),
+            seen: (0, 0),
+            seen_new: false,
+            split_free: false,
         }
     }
 
@@ -1495,6 +1677,10 @@ impl<R: ParserTrait> Element<R> {
             marks: List::default(),
             fresh: 0,
             run_end: usize::MAX,
+            anchor: cp.seen,
+            seen: cp.seen,
+            seen_new: false,
+            split_free: false,
         }
     }
 
@@ -1526,6 +1712,10 @@ impl<R: ParserTrait> Element<R> {
             marks: self.marks.clone(),
             fresh: self.fresh,
             run_end: self.run_end,
+            anchor: self.anchor,
+            seen: self.seen,
+            seen_new: self.seen_new,
+            split_free: self.split_free,
         }
     }
 
@@ -1560,11 +1750,16 @@ impl<R: ParserTrait> Element<R> {
             marks: self.marks.clone(),
             fresh: self.fresh.saturating_add(1), // a new construct, no token yet
             run_end: self.run_end,
+            anchor: self.anchor,
+            seen: self.seen,
+            seen_new: self.seen_new,
+            split_free: self.split_free,
         }
     }
 
     pub fn pop(&self) -> Option<Self> {
         let (frame, parent) = self.parent.slice()?;
+        let len = level(parent.len());
         let list = self.list.prepend(Step::end());
         let (_, a) = self.state;
         Some(Self {
@@ -1583,6 +1778,10 @@ impl<R: ParserTrait> Element<R> {
             marks: self.marks.clone(),
             fresh: self.fresh.saturating_sub(1),
             run_end: self.run_end,
+            anchor: (self.anchor.0, self.anchor.1.min(len)),
+            seen: (self.seen.0, self.seen.1.min(len)),
+            seen_new: self.seen_new,
+            split_free: self.split_free,
         })
     }
 }
@@ -1648,6 +1847,7 @@ pub fn a_star<R: ParserTrait>(
         None,
         None,
         Engine::Global,
+        SplitScope::Unit,
     )
         .map_or_else(List::default, |f| f.list)
 }
@@ -1667,6 +1867,7 @@ pub fn a_star_fast<R: ParserTrait>(
         None,
         None,
         Engine::Global,
+        SplitScope::Unit,
     )
     .map(|f| f.list)
 }
@@ -1680,6 +1881,7 @@ pub(crate) fn search<'a, R: ParserTrait>(
     reuse: Option<&'a Reuse<'a>>,
     deadline: Option<Instant>,
     engine: Engine,
+    split: SplitScope,
 ) -> Option<Found<R>> {
     let mut state = match mode {
         ParseMode::FaultTolerant => AStar::new(tokens, bias, max_iterations),
@@ -1690,6 +1892,7 @@ pub(crate) fn search<'a, R: ParserTrait>(
         state.deadline = deadline;
         state.configure(engine);
         state.has_history = tokens.iter().any(|t| t.old_kind().is_some());
+        state.set_split(split);
     }
     let out = state.consume(root);
     LAST_ITERATIONS.with(|c| c.set(state.iterations));
@@ -1717,6 +1920,7 @@ impl<R: ParserTrait> Found<R> {
             cost: base + m.cost,
             fp: m.fp,
             depth: m.depth,
+            seen: m.seen,
             stack: m
                 .stack
                 .iter()

@@ -17,6 +17,10 @@ pub struct FatToken<T: TokenTrait> {
     /// before this one in its unit, tokens edited away since skipped.  See
     /// `AStar::splits_unit`.
     unit_linked: bool,
+    /// When `unit_linked`: how many rule levels above that token the
+    /// smallest rule node holding both of them was, in the history (0: the
+    /// rule that held it directly).  Used by `SplitScope::Subtree`.
+    link_up: u16,
 }
 impl<T: TokenTrait> FatToken<T> {
     pub fn new(kind: T, range: Range<usize>, text: String) -> Self {
@@ -28,6 +32,7 @@ impl<T: TokenTrait> FatToken<T> {
             old_depth: None,
             clean_role: false,
             unit_linked: false,
+            link_up: 0,
         }
     }
 
@@ -65,6 +70,14 @@ impl<T: TokenTrait> FatToken<T> {
 
     pub fn set_unit_linked(&mut self, linked: bool) {
         self.unit_linked = linked;
+    }
+
+    pub fn link_up(&self) -> u16 {
+        self.link_up
+    }
+
+    pub fn set_link_up(&mut self, up: u16) {
+        self.link_up = up;
     }
 
     pub fn to_prev_token(&self, current_depth: u8) -> crate::PrevToken {

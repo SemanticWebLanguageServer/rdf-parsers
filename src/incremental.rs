@@ -58,6 +58,9 @@ pub(crate) struct Checkpoint {
     pub cost: isize,
     pub fp: Fingerprint,
     pub depth: i8,
+    /// Stack length at the last token consumed before this point, and the
+    /// lowest since (see `Element::seen` in `a_star`).
+    pub seen: (u16, u16),
     /// Rule stack, innermost first: (rule kind, rule state, saved state
     /// fingerprint, role fingerprint).
     pub stack: Vec<(rowan::SyntaxKind, u32, Fingerprint, Fingerprint)>,
