@@ -311,9 +311,9 @@ pub struct ParseOptions {
     /// search without pruning (`Engine::Exact`), or a repair per error
     /// (`Engine::Local`).
     pub engine: Engine,
-    /// Which statement splits a repair pays for: a new top-level unit only
-    /// (`SplitScope::Unit`, the default), or any rule node that held two
-    /// neighbouring unchanged tokens (`SplitScope::Subtree`).
+    /// Which statement splits a repair pays for: any rule node that held two
+    /// neighbouring unchanged tokens (`SplitScope::Subtree`, the default), or
+    /// a new top-level unit only (`SplitScope::Unit`, rdf-parsers 0.6.0).
     pub split: SplitScope,
 }
 

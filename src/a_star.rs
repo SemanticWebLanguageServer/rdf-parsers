@@ -68,7 +68,6 @@ pub enum SplitScope {
     /// tokens pays.  In Turtle that is a new statement; in TriG a graph
     /// block is one unit, and in SPARQL the whole query, so the cost never
     /// applies inside them.  The behaviour of rdf-parsers 0.6.0.
-    #[default]
     Unit,
     /// A repair pays when it closes the smallest rule node that held both
     /// linked tokens in the previous parse (their lowest common ancestor),
@@ -78,7 +77,8 @@ pub enum SplitScope {
     /// follows.  Where that node is a top-level unit (a Turtle statement)
     /// this is the rule of `Unit`, but for that last exemption; it also
     /// covers a statement in a TriG graph, a triple pattern in a SPARQL
-    /// group, and the nodes inside a statement.
+    /// group, and the nodes inside a statement.  The default.
+    #[default]
     Subtree,
 }
 
