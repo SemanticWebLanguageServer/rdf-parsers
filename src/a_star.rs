@@ -201,6 +201,27 @@ const ROLE_CONFLICT_COST: isize = 50;
 /// tokens after the split keep their roles but change statements.
 const UNIT_SPLIT_COST: isize = ROLE_CONFLICT_COST;
 
+/// The most a path pays in all for disagreeing with the previous parse: role
+/// conflicts, depth shifts, unit splits and deleting tokens that had a role.
+///
+/// Those costs steer an incremental parse towards the reading the previous
+/// version had, which should pick between repairs, not buy more of them.
+/// Uncapped, a single role conflict outweighs deleting ten tokens.  So an
+/// edit that changes the context of the text after it (`SELECT *` turned
+/// into `CONSTRUCT { ?s ?p ?o }`: every token after it has another role
+/// now) was repaired by deleting the newly typed text, or by inventing a
+/// pair of brackets around the rest, and the parse reported errors a fresh
+/// parse of the same text does not.  With the cap, history never costs a
+/// path more than deleting one token, so it still settles close calls (a
+/// half-typed pair stays in its statement) but cannot add repairs.
+const HISTORY_CAP: isize = CONSTRUCT_DELETE;
+
+/// What charging `amount` more history costs a path that has been charged
+/// `history` so far: the part of it still under `HISTORY_CAP`.
+fn capped(history: isize, amount: isize) -> isize {
+    (history + amount).min(HISTORY_CAP) - history.min(HISTORY_CAP)
+}
+
 /// Number of consecutive error operations that triggers sync-point scanning.
 /// The paper's (R3S-n) is always available; we gate it at 2 to avoid
 /// scanning overhead on isolated single-token errors while still activating
@@ -813,7 +834,8 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
     /// at sub-rule entry.
     pub fn add_element_checked(&mut self, mut element: Element<R>, pushed_kind: R::Kind) -> bool {
         if self.splits_unit(&element) {
-            element.cost += UNIT_SPLIT_COST;
+            element.cost += capped(element.history, UNIT_SPLIT_COST);
+            element.history += UNIT_SPLIT_COST;
         }
         if self.mode == ParseMode::Fast {
             let mut pos = element.state.1;
@@ -1046,6 +1068,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                                     marks: element.marks.clone(),
                                     fresh: 0,
                                     run_end: element.run_end,
+                                    history: element.history,
                                 });
                                 (insert_error, ROLE_CONFLICT_COST)
                             } else {
@@ -1076,6 +1099,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                                     marks: element.marks.clone(),
                                     fresh: 0,
                                     run_end: element.run_end,
+                                    history: element.history,
                                 });
                                 // One-time delta-adoption cost: proportional to how much
                                 // the assumed delta changes.  When depth info is unavailable
@@ -1116,7 +1140,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                 let matched = Element {
                     list: create_list(Step::Bump(element.role())),
                     parent: element.parent.clone(),
-                    cost: element.cost + MATCH_COST + bias,
+                    cost: element.cost + MATCH_COST + capped(element.history, bias),
                     h,
                     state: (element.state.0, next),
                     has_error: element.has_error,
@@ -1141,6 +1165,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                     marks: element.marks.clone(),
                     fresh: 0, // the constructs entered here got a real token
                     run_end: usize::MAX,
+                    history: element.history + bias,
                 };
 
                 return (matched, fallback);
@@ -1170,6 +1195,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             marks: element.marks.clone(),
             fresh: 0, // the constructs entered here are invented, and paid for
             run_end: element.run_end,
+            history: element.history,
         };
 
         (error, None)
@@ -1224,7 +1250,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
         let del_element = Element {
             list: element.list.prepend(Step::Delete),
             parent: element.parent.clone(),
-            cost: element.cost + del_cost + history_penalty,
+            cost: element.cost + del_cost + capped(element.history, history_penalty),
             h,
             state: (element.state.0, next),
             has_error: true,
@@ -1237,6 +1263,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
             marks: element.marks.clone(),
             fresh: element.fresh, // a construct may still start with a typed token
             run_end: next,
+            history: element.history + history_penalty,
         };
         self.add_element(del_element);
     }
@@ -1343,6 +1370,7 @@ impl<'a, R: ParserTrait> AStar<'a, R> {
                 marks: element.marks.clone(),
                 fresh: 0,
                 run_end: b.next,
+                history: element.history,
             });
         }
     }
@@ -1400,6 +1428,9 @@ pub struct Element<R: ParserTrait> {
     /// (`usize::MAX` if none since): deleting the token there continues the
     /// same run of deletions.
     run_end: usize,
+    /// What this path has been charged so far for disagreeing with the
+    /// previous parse, before `HISTORY_CAP`.
+    history: isize,
 }
 
 /// Minimum distance in token indices (trivia included) between two marks.
@@ -1466,6 +1497,7 @@ impl<R: ParserTrait> Element<R> {
             marks: List::default(),
             fresh: 0,
             run_end: usize::MAX,
+            history: 0,
         }
     }
 
@@ -1495,6 +1527,7 @@ impl<R: ParserTrait> Element<R> {
             marks: List::default(),
             fresh: 0,
             run_end: usize::MAX,
+            history: 0,
         }
     }
 
@@ -1526,6 +1559,7 @@ impl<R: ParserTrait> Element<R> {
             marks: self.marks.clone(),
             fresh: self.fresh,
             run_end: self.run_end,
+            history: self.history,
         }
     }
 
@@ -1560,6 +1594,7 @@ impl<R: ParserTrait> Element<R> {
             marks: self.marks.clone(),
             fresh: self.fresh.saturating_add(1), // a new construct, no token yet
             run_end: self.run_end,
+            history: self.history,
         }
     }
 
@@ -1583,6 +1618,7 @@ impl<R: ParserTrait> Element<R> {
             marks: self.marks.clone(),
             fresh: self.fresh.saturating_sub(1),
             run_end: self.run_end,
+            history: self.history,
         })
     }
 }
