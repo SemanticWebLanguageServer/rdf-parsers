@@ -1,0 +1,47 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-test-
+
+      - name: Tests and the README example
+        run: cargo test
+
+      - name: W3C conformance (Turtle, TriG, N-Triples, N3)
+        run: >
+          cargo test -p conformance
+          --test turtle_conformance --test turtle12_conformance
+          --test trig_conformance
+          --test ntriples_conformance --test ntriples12_conformance
+          --test n3_conformance
+
+      # SPARQL fails tests that need checks beyond the grammar (README,
+      # "Why some tests fail"). The step lists them without failing the run.
+      - name: W3C conformance (SPARQL, known failures)
+        continue-on-error: true
+        run: cargo test -p conformance --test sparql_conformance --test sparql12_conformance
