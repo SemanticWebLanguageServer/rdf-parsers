@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v0.7.1 (2026-12-17)
+
+### Documentation
+
+ - <csr-id-bd7c9bde293fa52ddcbd6d635adfef3fac94f47e/> usage example in the README, which is also the crate's front page
+
+### Commit Statistics
+
+<csr-read-only-do-not-edit/>
+
+ - 1 commit contributed to the release.
+ - 1 day passed between releases.
+ - 1 commit was understood as [conventional](https://www.conventionalcommits.org).
+ - 0 issues like '(#ID)' were seen in commit messages
+
+### Commit Details
+
+<csr-read-only-do-not-edit/>
+
+<details><summary>view details</summary>
+
+ * **Uncategorized**
+    - Usage example in the README, which is also the crate's front page ([`bd7c9bd`](https://github.com/ajuvercr/rdf-parsers/commit/bd7c9bde293fa52ddcbd6d635adfef3fac94f47e))
+</details>
+
 ## v0.7.0 (2026-12-15)
 
 ### New Features
