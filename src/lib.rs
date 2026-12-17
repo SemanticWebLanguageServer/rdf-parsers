@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use std::borrow::Borrow;
 use std::fmt::Debug;
 use std::hash::Hash;

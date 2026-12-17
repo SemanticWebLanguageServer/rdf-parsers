@@ -2,6 +2,48 @@
 
 Error-tolerant parsers for RDF and SPARQL syntaxes. An A\* search repairs malformed input at a low cost, and the incremental parser uses the previous parse of the document to choose between repairs.
 
+## Usage
+
+Each syntax has a module (`turtle`, `trig`, `ntriples`, `n3`, `sparql`, `jsonld`) with its generated parser and a converter from the tree to the document model. An editor parses every version of a document with `parse_incremental_with`, and passes it the history that the previous call returned. Here the user adds a pair to a statement and has typed only its predicate, `foaf:age`:
+
+```rust
+use rdf_parsers::resolve::resolve;
+use rdf_parsers::turtle::convert::convert;
+use rdf_parsers::turtle::{Lang, Rule, SyntaxKind};
+use rdf_parsers::{ParseOptions, parse_incremental_with};
+
+let v1 = "@prefix ex: <http://example.org/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+ex:alice a foaf:Person ;
+    foaf:knows ex:bob .
+";
+let (parse, history) =
+    parse_incremental_with(Rule::new(SyntaxKind::TurtleDoc), v1, None, ParseOptions::default());
+assert_eq!(parse.errors.len(), 0);
+
+// The user starts a new pair and has typed only its predicate.
+let v2 = v1.replace("    foaf:knows", "    foaf:age\n    foaf:knows");
+let (parse, _history) = parse_incremental_with(
+    Rule::new(SyntaxKind::TurtleDoc),
+    &v2,
+    Some(&history),
+    ParseOptions::default(),
+);
+assert!(parse.errors.len() > 0);
+
+// The tree keeps every token, errors included, and still turns into RDF.
+let tree = parse.syntax::<Lang>();
+assert_eq!(tree.text().to_string(), v2);
+let rdf = resolve(&convert(&tree), None);
+
+// History keeps `foaf:knows ex:bob` a pair of `ex:alice`. Without it (`None`
+// instead of `Some(&history)`), `foaf:knows` becomes an object of `foaf:age`.
+let knows = "<http://example.org/alice> <http://xmlns.com/foaf/0.1/knows> <http://example.org/bob>";
+assert!(rdf.quads.iter().any(|q| q.to_string().starts_with(knows)));
+```
+
+`parse_fast` parses a document known to be valid, without repairs. `ParseOptions` sets a time budget for the search and chooses its engine. To find a term's role, look at the rule node around it in the tree, such as `SyntaxKind::Subject`. The integration tests in `tests/` show more uses.
+
 ## Architecture
 
 Each syntax has a grammar file in `grammars/` (Turtle, TriG, N-Triples, N3, SPARQL, JSON-LD), in the EBNF notation that W3C specifications use, with extra sections that name tokens and set construct costs, brackets and formatting hints. The `xtask` code generator compiles each grammar into `src/<syntax>/parser.rs`. The generated files are checked in: run `cargo codegen` (or `cargo codegen turtle` for one grammar) after changing a grammar. Each grammar produces a single `Rule { kind: SyntaxKind, state: usize }` struct.
@@ -14,7 +56,7 @@ The output is a [rowan](https://github.com/rust-analyzer/rowan) concrete syntax 
 
 The `conformance` crate runs the W3C conformance tests from two git submodules: [rdf-tests](https://github.com/w3c/rdf-tests) (Turtle, TriG, N-Triples, SPARQL) and [N3](https://github.com/w3c/N3) (N3). Fetch them with `git submodule update --init`, then run:
 
-```
+```sh
 cargo test -p conformance --test turtle_conformance
 cargo test -p conformance --test turtle12_conformance
 cargo test -p conformance --test trig_conformance
